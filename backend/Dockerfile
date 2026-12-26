@@ -22,6 +22,8 @@ COPY --from=builder /app/server ./server
 COPY --from=builder /app/migrations ./migrations
 COPY --from=builder /app/data ./data
 
+RUN mkdir -p /app/uploads/questions && chown -R appuser:appgroup /app/uploads
+
 USER appuser
 
 EXPOSE 8080

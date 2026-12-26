@@ -1,8 +1,12 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { RouterLink } from 'vue-router'
-import { api, ApiError, type LeaderboardResponse } from '../lib/api'
-import { currentUser } from '../lib/auth'
+import { computed, onMounted, ref } from 'vue'
+import { RouterLink, useRoute } from 'vue-router'
+import { api, ApiError, type LeaderboardResponse } from '../../../lib/api'
+import { currentUser } from '../../../lib/auth'
+import { alertError } from '../../../lib/alert'
+
+const route = useRoute()
+const isDashboardContext = computed(() => route.path.startsWith('/dashboard'))
 
 const mode = ref<'tryout_skd' | 'practice'>('tryout_skd')
 const data = ref<LeaderboardResponse | null>(null)
@@ -16,6 +20,7 @@ async function fetchLeaderboard() {
     data.value = await api.leaderboard(mode.value, 25)
   } catch (err) {
     errorMsg.value = err instanceof ApiError ? err.message : 'Gagal memuat papan peringkat.'
+    alertError('Gagal Memuat Adu Skor', errorMsg.value)
   } finally {
     loading.value = false
   }
@@ -37,13 +42,25 @@ onMounted(fetchLeaderboard)
 </script>
 
 <template>
-  <section class="page">
+  <section class="page" :class="{ 'in-dashboard': isDashboardContext }">
+    <RouterLink
+      :to="isDashboardContext ? '/dashboard/latihan' : '/'"
+      class="back-link"
+    >
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M19 12H5M11 18l-6-6 6-6" />
+      </svg>
+      {{ isDashboardContext ? 'Kembali ke Latihan' : 'Kembali ke Beranda' }}
+    </RouterLink>
+
     <div class="header">
       <div>
-        <h1>Papan Peringkat (Adu Skor)</h1>
+        <component :is="isDashboardContext ? 'h2' : 'h1'" class="title">
+          Papan Peringkat (Adu Skor)
+        </component>
         <p>Menampilkan skor terbaik tiap peserta. Diurutkan dari kelulusan PG, total skor, lalu waktu tercepat.</p>
       </div>
-      <RouterLink :to="currentUser ? '/dashboard' : '/register'" class="btn-primary">
+      <RouterLink :to="currentUser ? '/dashboard/latihan' : '/register'" class="btn-primary">
         {{ currentUser ? 'Ikut Tryout Lagi' : 'Daftar & Ikut Bersaing' }}
       </RouterLink>
     </div>
@@ -112,7 +129,45 @@ onMounted(fetchLeaderboard)
 
 <style scoped>
 .page {
-  padding: 36px 0 72px;
+  padding: 28px 0 72px;
+}
+
+.page.in-dashboard {
+  width: 100%;
+  padding: 0 0 20px;
+}
+
+.page.in-dashboard .back-link {
+  margin-bottom: 12px;
+  padding: 5px 10px 5px 7px;
+  font-size: 0.78rem;
+}
+
+.page.in-dashboard .header {
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 18px;
+  padding: 6px 12px 6px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 0.84rem;
+  font-weight: 500;
+  text-decoration: none;
+  transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease;
+}
+
+.back-link:hover {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--text) 25%, var(--border));
+  background: var(--surface-muted);
 }
 
 .header {
@@ -121,18 +176,72 @@ onMounted(fetchLeaderboard)
   justify-content: space-between;
   align-items: flex-end;
   gap: 16px;
-  margin-bottom: 20px;
+  margin-bottom: 22px;
 }
 
-h1 {
+.title {
   margin: 0;
-  font-size: 1.5rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-size: 1.6rem;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+}
+
+.page.in-dashboard .title {
+  font-size: 1.15rem;
+}
+
+.page.in-dashboard .header p {
+  margin-top: 3px;
+  font-size: 0.84rem;
+  max-width: none;
+}
+
+.page.in-dashboard .btn-primary {
+  min-height: 36px;
+  padding: 0 14px;
+  font-size: 0.825rem;
+}
+
+.page.in-dashboard .tabs {
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.page.in-dashboard .tabs button {
+  min-height: 32px;
+  padding: 0 12px;
+  font-size: 0.8rem;
+}
+
+.page.in-dashboard .my-best {
+  gap: 14px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-sm);
+  font-size: 0.825rem;
+}
+
+.page.in-dashboard .table-wrap {
+  border-radius: var(--radius-sm);
+}
+
+.page.in-dashboard table {
+  font-size: 0.825rem;
+}
+
+.page.in-dashboard th,
+.page.in-dashboard td {
+  padding: 9px 12px;
+}
+
+.page.in-dashboard .empty {
+  padding: 20px;
+  border-radius: var(--radius-sm);
+  font-size: 0.85rem;
 }
 
 .header p {
-  margin: 4px 0 0;
+  margin: 6px 0 0;
   color: var(--text-muted);
   font-size: 0.925rem;
   max-width: 560px;
@@ -142,17 +251,19 @@ h1 {
   display: inline-flex;
   align-items: center;
   min-height: 42px;
-  padding: 0 16px;
-  border-radius: var(--radius-sm);
-  background: var(--accent);
-  color: #ffffff;
-  font-size: 0.9rem;
+  padding: 0 18px;
+  border-radius: var(--radius-pill);
+  background: var(--text);
+  color: var(--surface);
+  font-size: 0.88rem;
   font-weight: 600;
   text-decoration: none;
+  transition: opacity 150ms ease, transform 150ms ease;
 }
 
-[data-theme='dark'] .btn-primary {
-  color: #0b1120;
+.btn-primary:hover {
+  opacity: 0.9;
+  transform: translateY(-1px);
 }
 
 .tabs {

@@ -11,8 +11,30 @@ body {
   background-color: var(--bg);
   color: var(--text);
   font-family: var(--font-sans);
+  font-size: 15px;
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
   line-height: 1.6;
+  text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  font-family: var(--font-heading);
+  letter-spacing: -0.02em;
+}
+
+.icon-spin {
+  animation: pg-spin 0.85s linear infinite;
+}
+
+@keyframes pg-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -45,4 +67,105 @@ a:focus-visible {
   max-width: 960px;
   margin: 0 auto;
   padding: 0 20px;
+}
+
+/* SweetAlert2 theme overrides (matches light/dark design tokens) */
+.pg-swal-popup {
+  background: var(--surface) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md) !important;
+  font-family: var(--font-sans) !important;
+  padding: 24px !important;
+  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.16) !important;
+}
+
+.pg-swal-title {
+  color: var(--text) !important;
+  font-size: 1.08rem !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.015em;
+  padding: 0 !important;
+}
+
+.pg-swal-text {
+  color: var(--text-muted) !important;
+  font-size: 0.88rem !important;
+  line-height: 1.55 !important;
+  margin-top: 8px !important;
+}
+
+.pg-swal-actions {
+  gap: 8px !important;
+  margin-top: 18px !important;
+}
+
+.pg-swal-btn {
+  min-height: 40px;
+  padding: 0 16px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-sans);
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 150ms ease, background-color 150ms ease;
+}
+
+.pg-swal-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.pg-swal-confirm {
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.pg-swal-confirm:hover {
+  opacity: 0.92;
+}
+
+.pg-swal-danger {
+  border: 1px solid var(--status-danger);
+  background: var(--status-danger);
+  color: #ffffff;
+}
+
+.pg-swal-danger:hover {
+  opacity: 0.92;
+}
+
+.pg-swal-cancel {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.pg-swal-cancel:hover {
+  background: var(--surface-muted);
+}
+
+.pg-swal-toast {
+  background: var(--surface) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm) !important;
+  font-family: var(--font-sans) !important;
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.12) !important;
+}
+
+.pg-swal-toast-title {
+  color: var(--text) !important;
+  font-size: 0.84rem !important;
+  font-weight: 600 !important;
+}
+
+.pg-swal-toast-text {
+  color: var(--text-muted) !important;
+  font-size: 0.78rem !important;
+}
+
+.swal2-timer-progress-bar {
+  background: var(--accent) !important;
 }

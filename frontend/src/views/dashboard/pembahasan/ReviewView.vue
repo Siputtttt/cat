@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { api, ApiError, type SessionDetail, type SessionQuestion } from '../lib/api'
+import { api, ApiError, type SessionDetail, type SessionQuestion } from '../../../lib/api'
+import { alertError } from '../../../lib/alert'
 
 const route = useRoute()
 const router = useRouter()
@@ -40,6 +41,7 @@ async function loadReview() {
     detail.value = res
   } catch (err) {
     errorMsg.value = err instanceof ApiError ? err.message : 'Gagal memuat pembahasan.'
+    alertError('Gagal Memuat Pembahasan', errorMsg.value)
   } finally {
     loading.value = false
   }
@@ -56,14 +58,14 @@ onMounted(loadReview)
     <template v-else-if="detail">
       <div class="top-row">
         <div>
-          <RouterLink to="/dashboard" class="back-link">← Kembali ke Latihan</RouterLink>
+          <RouterLink to="/dashboard/latihan" class="back-link">← Kembali ke Latihan</RouterLink>
           <h1>{{ detail.session.title }}</h1>
         </div>
         <div class="top-actions">
           <span v-if="detail.session.mode === 'tryout_skd'" class="status-pill" :class="detail.session.passed ? 'pass' : 'fail'">
             {{ detail.session.passed ? 'Lulus Passing Grade' : 'Belum Lulus PG' }}
           </span>
-          <RouterLink to="/leaderboard" class="btn-secondary">Lihat Adu Skor</RouterLink>
+          <RouterLink to="/dashboard/leaderboard" class="btn-secondary">Lihat Adu Skor</RouterLink>
         </div>
       </div>
 
@@ -152,7 +154,8 @@ onMounted(loadReview)
 
 <style scoped>
 .page {
-  padding: 32px 0 72px;
+  width: 100%;
+  padding: 0 0 24px;
 }
 
 .top-row {
@@ -160,14 +163,14 @@ onMounted(loadReview)
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: flex-end;
-  gap: 16px;
-  margin-bottom: 24px;
+  gap: 12px;
+  margin-bottom: 16px;
 }
 
 .back-link {
   display: inline-block;
-  margin-bottom: 6px;
-  font-size: 0.85rem;
+  margin-bottom: 4px;
+  font-size: 0.8rem;
   color: var(--accent);
   text-decoration: none;
   font-weight: 500;
@@ -175,20 +178,20 @@ onMounted(loadReview)
 
 h1 {
   margin: 0;
-  font-size: 1.45rem;
+  font-size: 1.15rem;
   font-weight: 700;
 }
 
 .top-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .status-pill {
-  padding: 6px 12px;
+  padding: 4px 10px;
   border-radius: var(--radius-pill);
-  font-size: 0.825rem;
+  font-size: 0.78rem;
   font-weight: 700;
 }
 
@@ -203,15 +206,15 @@ h1 {
 }
 
 .btn-secondary {
-  min-height: 38px;
+  min-height: 34px;
   display: inline-flex;
   align-items: center;
-  padding: 0 14px;
+  padding: 0 12px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
-  font-size: 0.85rem;
+  font-size: 0.8rem;
   font-weight: 600;
   text-decoration: none;
 }
@@ -219,27 +222,27 @@ h1 {
 .summary-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
-  margin-bottom: 24px;
+  gap: 10px;
+  margin-bottom: 16px;
 }
 
 .stat-card {
-  padding: 18px;
+  padding: 12px 14px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .label {
-  font-size: 0.8rem;
+  font-size: 0.76rem;
   color: var(--text-muted);
 }
 
 .val {
-  font-size: 1.5rem;
+  font-size: 1.25rem;
   font-weight: 700;
 }
 
@@ -248,25 +251,25 @@ h1 {
 }
 
 .pg {
-  font-size: 0.78rem;
+  font-size: 0.74rem;
   color: var(--text-muted);
 }
 
 .filters {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 18px;
+  gap: 6px;
+  margin-bottom: 12px;
 }
 
 .filters button {
-  min-height: 36px;
-  padding: 0 12px;
+  min-height: 32px;
+  padding: 0 10px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text-muted);
-  font-size: 0.825rem;
+  font-size: 0.8rem;
   font-weight: 600;
 }
 
@@ -279,22 +282,22 @@ h1 {
 .review-list {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 
 .q-card {
-  padding: 20px;
+  padding: 14px 16px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
 }
 
 .q-head {
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 10px;
-  font-size: 0.825rem;
+  margin-bottom: 8px;
+  font-size: 0.78rem;
   color: var(--text-muted);
 }
 
@@ -304,8 +307,9 @@ h1 {
 }
 
 .prompt {
-  margin: 0 0 14px;
-  line-height: 1.6;
+  margin: 0 0 10px;
+  font-size: 0.9rem;
+  line-height: 1.55;
 }
 
 .opts {
@@ -314,17 +318,17 @@ h1 {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .opts li {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: 8px;
+  padding: 8px 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
-  font-size: 0.9rem;
+  font-size: 0.84rem;
 }
 
 .opts li.correct {
@@ -354,23 +358,24 @@ h1 {
 }
 
 .explanation {
-  margin-top: 14px;
-  padding: 12px 14px;
+  margin-top: 10px;
+  padding: 10px 12px;
   border-radius: var(--radius-sm);
   background: var(--surface-muted);
-  font-size: 0.875rem;
-  line-height: 1.55;
+  font-size: 0.825rem;
+  line-height: 1.5;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 
 .empty {
-  padding: 36px;
+  padding: 20px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   text-align: center;
+  font-size: 0.85rem;
   color: var(--text-muted);
 }
 

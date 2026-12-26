@@ -61,9 +61,7 @@ func withRecover(logger *slog.Logger, next http.Handler) http.Handler {
 		defer func() {
 			if rec := recover(); rec != nil {
 				logger.Error("http panic recovered", "path", r.URL.Path, "error", rec)
-				writeJSON(w, http.StatusInternalServerError, map[string]string{
-					"error": "Terjadi kesalahan pada server.",
-				})
+				writeError(w, http.StatusInternalServerError, ErrCodeInternal, "Terjadi kesalahan pada server.")
 			}
 		}()
 		next.ServeHTTP(w, r)
@@ -92,12 +90,6 @@ func withRequestLog(logger *slog.Logger, next http.Handler) http.Handler {
 			"duration_ms", time.Since(start).Milliseconds(),
 		)
 	})
-}
-
-func writeJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, dst any) error {

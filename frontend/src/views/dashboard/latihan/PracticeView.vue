@@ -1,14 +1,22 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
-import { api, ApiError, type SessionSummary } from '../lib/api'
-import { currentUser } from '../lib/auth'
+import { ArrowRight, Brain, HeartHandshake, Landmark, Play, Trophy } from '@lucide/vue'
+import { api, ApiError, type SessionSummary } from '../../../lib/api'
+import { currentUser } from '../../../lib/auth'
+import { alertError } from '../../../lib/alert'
 
 const router = useRouter()
 const sessions = ref<SessionSummary[]>([])
 const loading = ref(true)
 const starting = ref(false)
 const errorMsg = ref('')
+
+const SUBTESTS = [
+  { code: 'TWK' as const, label: 'Wawasan Kebangsaan', icon: Landmark },
+  { code: 'TIU' as const, label: 'Intelegensia Umum', icon: Brain },
+  { code: 'TKP' as const, label: 'Karakteristik Pribadi', icon: HeartHandshake },
+]
 
 async function fetchSessions() {
   loading.value = true
@@ -18,6 +26,7 @@ async function fetchSessions() {
     sessions.value = res.sessions
   } catch (err) {
     errorMsg.value = err instanceof ApiError ? err.message : 'Gagal memuat riwayat sesi.'
+    alertError('Gagal Memuat Riwayat', errorMsg.value)
   } finally {
     loading.value = false
   }
@@ -31,6 +40,7 @@ async function startTryout() {
     router.push(`/exam/${session.id}`)
   } catch (err) {
     errorMsg.value = err instanceof ApiError ? err.message : 'Gagal memulai tryout.'
+    alertError('Gagal Memulai Tryout', errorMsg.value)
   } finally {
     starting.value = false
   }
@@ -49,6 +59,7 @@ async function startPractice(category: 'TWK' | 'TIU' | 'TKP') {
     router.push(`/exam/${session.id}`)
   } catch (err) {
     errorMsg.value = err instanceof ApiError ? err.message : 'Gagal memulai latihan.'
+    alertError('Gagal Memulai Latihan', errorMsg.value)
   } finally {
     starting.value = false
   }
@@ -56,6 +67,7 @@ async function startPractice(category: 'TWK' | 'TIU' | 'TKP') {
 
 function formatDate(iso: string): string {
   return new Date(iso).toLocaleDateString('id-ID', {
+    timeZone: 'Asia/Jakarta',
     day: '2-digit',
     month: 'short',
     year: 'numeric',
@@ -71,48 +83,72 @@ onMounted(fetchSessions)
   <section class="page">
     <div class="header">
       <div>
-        <h1>Halo, {{ currentUser?.name }}</h1>
+        <h2>Halo, {{ currentUser?.name }}</h2>
         <p>Pilih simulasi tryout SKD untuk masuk papan skor, atau latihan per subtes.</p>
       </div>
-      <RouterLink to="/leaderboard" class="btn-secondary">Lihat Adu Skor</RouterLink>
+      <RouterLink to="/dashboard/leaderboard" class="btn-secondary">
+        <Trophy :size="15" :stroke-width="2" aria-hidden="true" />
+        <span>Lihat Adu Skor</span>
+      </RouterLink>
     </div>
 
     <div v-if="errorMsg" class="alert" role="alert">{{ errorMsg }}</div>
 
     <div class="start-grid">
       <article class="card primary-card">
-        <span class="tag">Rekomendasi • Masuk Papan Skor</span>
-        <h2>Tryout SKD</h2>
+        <div class="card-top">
+          <span class="tag">Rekomendasi · Masuk Papan Skor</span>
+          <span class="meta-chip tabular-nums">SKD Lengkap</span>
+        </div>
+        <h3>Tryout SKD</h3>
         <p>
           Simulasi gabungan TWK, TIU, dan TKP dengan timer server serta penilaian passing grade
           otomatis. Skor terbaikmu tampil di halaman Adu Skor.
         </p>
-        <button type="button" class="btn-primary" :disabled="starting" @click="startTryout">
-          {{ starting ? 'Menyiapkan...' : 'Mulai Tryout SKD' }}
-        </button>
+        <div class="card-actions">
+          <button type="button" class="btn-primary" :disabled="starting" @click="startTryout">
+            <Play :size="15" :stroke-width="2.2" aria-hidden="true" />
+            <span>{{ starting ? 'Menyiapkan...' : 'Mulai Tryout SKD' }}</span>
+          </button>
+        </div>
       </article>
 
       <article class="card">
-        <span class="tag muted">Latihan Fokus</span>
-        <h2>Latihan per Subtes</h2>
-        <p>10 soal acak berdurasi 15 menit lengkap dengan pembahasan setelah selesai.</p>
-        <div class="drill-btns">
+        <div class="card-top">
+          <span class="tag muted">Latihan Fokus</span>
+          <span class="meta-chip tabular-nums">10 soal · 15 mnt</span>
+        </div>
+        <h3>Latihan per Subtes</h3>
+        <p>Fokus memperkuat satu subtes dengan pembahasan lengkap setelah sesi selesai.</p>
+        <div class="drill-list">
           <button
-            v-for="cat in (['TWK', 'TIU', 'TKP'] as const)"
-            :key="cat"
+            v-for="sub in SUBTESTS"
+            :key="sub.code"
             type="button"
-            class="btn-outline"
+            class="drill-tile"
             :disabled="starting"
-            @click="startPractice(cat)"
+            @click="startPractice(sub.code)"
           >
-            {{ cat }}
+            <span class="drill-icon">
+              <component :is="sub.icon" :size="16" :stroke-width="1.9" aria-hidden="true" />
+            </span>
+            <span class="drill-copy">
+              <strong>{{ sub.code }}</strong>
+              <span>{{ sub.label }}</span>
+            </span>
+            <ArrowRight :size="14" :stroke-width="2" class="drill-arrow" aria-hidden="true" />
           </button>
         </div>
       </article>
     </div>
 
     <section class="history">
-      <h2>Riwayat Sesi</h2>
+      <div class="history-head">
+        <h3>Riwayat Sesi</h3>
+        <span v-if="!loading && sessions.length > 0" class="count-pill tabular-nums">
+          {{ sessions.length }} sesi
+        </span>
+      </div>
 
       <div v-if="loading" class="empty">Memuat riwayat...</div>
       <div v-else-if="sessions.length === 0" class="empty">
@@ -135,7 +171,7 @@ onMounted(fetchSessions)
           <tbody>
             <tr v-for="s in sessions" :key="s.id">
               <td class="title-cell">{{ s.title }}</td>
-              <td class="muted-cell">{{ formatDate(s.started_at) }}</td>
+              <td class="muted-cell tabular-nums">{{ formatDate(s.started_at) }}</td>
               <td class="num tabular-nums">{{ s.status === 'finished' ? s.twk_score : '—' }}</td>
               <td class="num tabular-nums">{{ s.status === 'finished' ? s.tiu_score : '—' }}</td>
               <td class="num tabular-nums">{{ s.status === 'finished' ? s.tkp_score : '—' }}</td>
@@ -163,7 +199,10 @@ onMounted(fetchSessions)
 
 <style scoped>
 .page {
-  padding: 36px 0 72px;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
 }
 
 .header {
@@ -171,36 +210,34 @@ onMounted(fetchSessions)
   flex-wrap: wrap;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 24px;
+  gap: 14px;
 }
 
-.header h1 {
+.header h2 {
   margin: 0;
-  font-size: 1.5rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-size: 1.4rem;
+  font-weight: 800;
+  letter-spacing: -0.025em;
 }
 
 .header p {
   margin: 4px 0 0;
   color: var(--text-muted);
-  font-size: 0.95rem;
+  font-size: 0.88rem;
 }
 
 .alert {
-  margin-bottom: 18px;
-  padding: 10px 14px;
-  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--status-danger);
   color: var(--status-danger);
-  background: color-mix(in srgb, var(--status-danger) 8%, transparent);
-  font-size: 0.875rem;
+  background: var(--surface);
+  font-size: 0.84rem;
 }
 
 .start-grid {
   display: grid;
-  grid-template-columns: 1.3fr 1fr;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
   gap: 16px;
 }
 
@@ -208,7 +245,7 @@ onMounted(fetchSessions)
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 24px;
+  padding: 22px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -218,9 +255,16 @@ onMounted(fetchSessions)
   border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
 }
 
+.card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .tag {
-  align-self: flex-start;
-  font-size: 0.75rem;
+  font-size: 0.74rem;
   font-weight: 600;
   padding: 3px 10px;
   border-radius: var(--radius-pill);
@@ -233,36 +277,48 @@ onMounted(fetchSessions)
   color: var(--text-muted);
 }
 
-.card h2 {
+.meta-chip {
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: var(--text-subtle);
+}
+
+.card h3 {
   margin: 4px 0 0;
-  font-size: 1.2rem;
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
 }
 
 .card p {
   margin: 0;
-  font-size: 0.9rem;
+  font-size: 0.86rem;
   color: var(--text-muted);
   line-height: 1.55;
 }
 
+.card-actions {
+  margin-top: auto;
+  padding-top: 10px;
+}
+
 .btn-primary,
-.btn-secondary,
-.btn-outline {
+.btn-secondary {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 42px;
+  gap: 7px;
+  min-height: 40px;
   padding: 0 16px;
-  border-radius: var(--radius-sm);
+  border-radius: 9px;
   font-weight: 600;
-  font-size: 0.9rem;
+  font-size: 0.85rem;
   text-decoration: none;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 
 .btn-primary {
-  margin-top: auto;
-  align-self: flex-start;
-  border: none;
+  border: 1px solid var(--accent);
   background: var(--accent);
   color: #ffffff;
 }
@@ -271,48 +327,134 @@ onMounted(fetchSessions)
   color: #0b1120;
 }
 
+.btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.btn-primary:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .btn-secondary {
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
 }
 
-.drill-btns {
-  display: flex;
-  gap: 10px;
-  margin-top: auto;
+.btn-secondary:hover {
+  background: var(--surface-muted);
+  border-color: var(--border-strong);
 }
 
-.btn-outline {
-  flex: 1;
+.drill-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 6px;
+}
+
+.drill-tile {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 9px;
   border: 1px solid var(--border);
-  background: var(--bg);
+  background: var(--surface);
+  text-align: left;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.drill-tile:hover:not(:disabled) {
+  background: var(--surface-muted);
+  border-color: var(--border-strong);
+}
+
+.drill-tile:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.drill-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.drill-copy {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.drill-copy strong {
+  font-size: 0.85rem;
+  font-weight: 700;
   color: var(--text);
 }
 
-.btn-outline:hover {
-  border-color: var(--accent);
-  color: var(--accent);
+.drill-copy span {
+  font-size: 0.75rem;
+  color: var(--text-subtle);
+}
+
+.drill-arrow {
+  color: var(--text-subtle);
+  flex-shrink: 0;
+  transition: transform 150ms ease, color 150ms ease;
+}
+
+.drill-tile:hover .drill-arrow {
+  transform: translateX(2px);
+  color: var(--text);
 }
 
 .history {
-  margin-top: 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
-.history h2 {
-  margin: 0 0 14px;
-  font-size: 1.1rem;
+.history-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.history-head h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.count-pill {
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
+  color: var(--text-muted);
+  font-size: 0.74rem;
   font-weight: 600;
 }
 
 .empty {
-  padding: 28px;
+  padding: 28px 20px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   color: var(--text-muted);
   text-align: center;
-  font-size: 0.925rem;
+  font-size: 0.86rem;
 }
 
 .table-wrap {
@@ -325,7 +467,7 @@ onMounted(fetchSessions)
 table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.875rem;
+  font-size: 0.84rem;
 }
 
 th,
@@ -340,11 +482,15 @@ tbody tr:last-child td {
   border-bottom: none;
 }
 
+tbody tr:hover {
+  background: var(--surface-subtle);
+}
+
 th {
-  font-size: 0.78rem;
+  font-size: 0.75rem;
   font-weight: 600;
-  color: var(--text-muted);
-  background: var(--surface-muted);
+  color: var(--text-subtle);
+  background: var(--surface-subtle);
 }
 
 .num {
@@ -356,19 +502,20 @@ th {
 }
 
 .title-cell {
-  font-weight: 500;
+  font-weight: 600;
+  color: var(--text);
 }
 
 .muted-cell {
-  color: var(--text-muted);
-  font-size: 0.82rem;
+  color: var(--text-subtle);
+  font-size: 0.8rem;
 }
 
 .badge {
   display: inline-block;
-  padding: 2px 8px;
+  padding: 3px 9px;
   border-radius: var(--radius-pill);
-  font-size: 0.75rem;
+  font-size: 0.72rem;
   font-weight: 600;
 }
 
@@ -383,7 +530,7 @@ th {
 }
 
 .badge.pass {
-  background: color-mix(in srgb, var(--status-correct) 14%, transparent);
+  background: color-mix(in srgb, var(--status-correct) 13%, transparent);
   color: var(--status-correct);
 }
 
@@ -402,7 +549,7 @@ th {
   text-decoration: underline;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 820px) {
   .start-grid {
     grid-template-columns: 1fr;
   }

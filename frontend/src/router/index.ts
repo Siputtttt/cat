@@ -1,47 +1,155 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import { currentUser, loadCurrentUser } from '../lib/auth'
-import HomeView from '../views/HomeView.vue'
-import AuthView from '../views/AuthView.vue'
-import DashboardView from '../views/DashboardView.vue'
-import ExamView from '../views/ExamView.vue'
-import ReviewView from '../views/ReviewView.vue'
-import LeaderboardView from '../views/LeaderboardView.vue'
+import { currentUser, isAdmin, isSuperAdmin, loadCurrentUser, setViewMode } from '../lib/auth'
+import HomeView from '../views/home/HomeView.vue'
+import AuthView from '../views/auth/AuthView.vue'
+import DashboardView from '../views/dashboard/beranda/DashboardView.vue'
+import PracticeView from '../views/dashboard/latihan/PracticeView.vue'
+import AdminOverviewView from '../views/dashboard/ringkasan/AdminOverviewView.vue'
+import UserActivityView from '../views/dashboard/aktivitas/UserActivityView.vue'
+import ManageUsersView from '../views/dashboard/pengguna/ManageUsersView.vue'
+import CreateQuestionView from '../views/dashboard/soal/CreateQuestionView.vue'
+import QuestionPackagesView from '../views/dashboard/banksoal/QuestionPackagesView.vue'
+import AdminPlaceholderView from '../views/dashboard/placeholder/AdminPlaceholderView.vue'
+import ExamView from '../views/exam/ExamView.vue'
+import ReviewView from '../views/dashboard/pembahasan/ReviewView.vue'
+import LeaderboardView from '../views/dashboard/leaderboard/LeaderboardView.vue'
 
 const router = createRouter({
-  history: createWebHistory(),
+  history: createWebHistory(import.meta.env.BASE_URL),
+  scrollBehavior(_to, _from, savedPosition) {
+    if (savedPosition) return savedPosition
+    return { top: 0, behavior: 'smooth' }
+  },
   routes: [
-    { path: '/', name: 'home', component: HomeView },
-    { path: '/login', name: 'login', component: AuthView, props: { initialMode: 'login' } },
-    { path: '/register', name: 'register', component: AuthView, props: { initialMode: 'register' } },
-    { path: '/leaderboard', name: 'leaderboard', component: LeaderboardView },
+    {
+      path: '/',
+      name: 'home',
+      component: HomeView,
+      meta: { layout: 'public' },
+    },
+    {
+      path: '/login',
+      name: 'login',
+      component: AuthView,
+      props: { initialMode: 'login' },
+      meta: { layout: 'auth' },
+    },
+    {
+      path: '/register',
+      name: 'register',
+      component: AuthView,
+      props: { initialMode: 'register' },
+      meta: { layout: 'auth' },
+    },
+    {
+      path: '/leaderboard',
+      name: 'leaderboard',
+      component: LeaderboardView,
+      meta: { layout: 'public', pageTitle: 'Adu Skor' },
+    },
     {
       path: '/dashboard',
       name: 'dashboard',
       component: DashboardView,
-      meta: { requiresAuth: true },
+      meta: { requiresAuth: true, layout: 'dashboard', pageTitle: 'Beranda' },
+    },
+    {
+      path: '/dashboard/latihan',
+      name: 'dashboard-practice',
+      component: PracticeView,
+      meta: { requiresAuth: true, layout: 'dashboard', pageTitle: 'Tryout & Latihan' },
+    },
+    {
+      path: '/dashboard/leaderboard',
+      name: 'dashboard-leaderboard',
+      component: LeaderboardView,
+      meta: { requiresAuth: true, layout: 'dashboard', pageTitle: 'Adu Skor' },
+    },
+    {
+      path: '/admin',
+      name: 'admin-dashboard',
+      component: AdminOverviewView,
+      meta: { requiresAuth: true, requiresAdmin: true, requiresSuperAdmin: true, layout: 'dashboard', pageTitle: 'Ringkasan Admin' },
+    },
+    {
+      path: '/admin/users',
+      name: 'admin-users',
+      component: ManageUsersView,
+      meta: { requiresAuth: true, requiresAdmin: true, requiresSuperAdmin: true, layout: 'dashboard', pageTitle: 'Kelola Pengguna' },
+    },
+    {
+      path: '/admin/monitoring',
+      name: 'admin-monitoring',
+      component: UserActivityView,
+      meta: { requiresAuth: true, requiresAdmin: true, requiresSuperAdmin: true, layout: 'dashboard', pageTitle: 'Aktivitas Pengguna' },
+    },
+    {
+      path: '/admin/soal',
+      name: 'admin-soal',
+      component: CreateQuestionView,
+      meta: { requiresAuth: true, requiresAdmin: true, layout: 'dashboard', pageTitle: 'Soal' },
+    },
+    {
+      path: '/admin/questions',
+      name: 'admin-questions',
+      component: QuestionPackagesView,
+      meta: { requiresAuth: true, requiresAdmin: true, layout: 'dashboard', pageTitle: 'Bank Soal' },
+    },
+    {
+      path: '/admin/settings',
+      name: 'admin-settings',
+      component: AdminPlaceholderView,
+      props: { title: 'Pengaturan SKD', subtitle: 'Halaman konfigurasi passing grade, durasi ujian, dan formasi SKD.' },
+      meta: { requiresAuth: true, requiresAdmin: true, requiresSuperAdmin: true, layout: 'dashboard', pageTitle: 'Pengaturan SKD' },
+    },
+    {
+      path: '/admin/:pathMatch(.*)*',
+      redirect: '/admin',
+      meta: { requiresAuth: true, requiresAdmin: true },
     },
     {
       path: '/exam/:id',
       name: 'exam',
       component: ExamView,
-      meta: { requiresAuth: true, focusMode: true },
+      meta: { requiresAuth: true, layout: 'focus' },
     },
     {
       path: '/review/:id',
       name: 'review',
       component: ReviewView,
-      meta: { requiresAuth: true },
+      meta: { requiresAuth: true, layout: 'dashboard', pageTitle: 'Pembahasan' },
     },
   ],
 })
 
 router.beforeEach(async (to) => {
+  const isAdminRoute = Boolean(to.meta.requiresAdmin) || to.path === '/admin' || to.path.startsWith('/admin/')
+  const needsAuth = Boolean(to.meta.requiresAuth) || isAdminRoute
+
+  // Reuse cached user profile across navigation; backend APIs still enforce HttpOnly cookie + role on every request.
   await loadCurrentUser()
-  if (to.meta.requiresAuth && !currentUser.value) {
+
+  if (needsAuth && !currentUser.value) {
+    setViewMode('user')
     return { name: 'login', query: { next: to.fullPath } }
+  }
+  if (isAdminRoute && !isAdmin.value) {
+    setViewMode('user')
+    return { name: 'dashboard' }
+  }
+  if (to.meta.requiresSuperAdmin && !isSuperAdmin.value) {
+    setViewMode('admin')
+    return { name: 'admin-questions' }
   }
   if ((to.name === 'login' || to.name === 'register') && currentUser.value) {
     return { name: 'dashboard' }
+  }
+  if (isAdminRoute && isAdmin.value) {
+    setViewMode('admin')
+  } else if (to.path.startsWith('/dashboard') && isAdmin.value) {
+    setViewMode('user')
+  } else if (!isAdmin.value) {
+    setViewMode('user')
   }
   return true
 })

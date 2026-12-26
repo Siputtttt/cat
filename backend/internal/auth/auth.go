@@ -13,15 +13,54 @@ import (
 
 const SessionCookieName = "tes_casn_session"
 
+const (
+	RoleSuperAdmin = "superadmin"
+	RoleAdmin      = "admin"
+	RoleUser       = "user"
+)
+
+const (
+	RoleIDSuperAdmin uint8 = 1
+	RoleIDAdmin      uint8 = 2
+	RoleIDUser       uint8 = 3
+)
+
 type contextKey string
 
 const userContextKey contextKey = "auth_user"
+
+// RoleIDByCode maps a role code to its primary key in the roles table.
+func RoleIDByCode(role string) (uint8, bool) {
+	switch role {
+	case RoleSuperAdmin:
+		return RoleIDSuperAdmin, true
+	case RoleAdmin:
+		return RoleIDAdmin, true
+	case RoleUser:
+		return RoleIDUser, true
+	default:
+		return 0, false
+	}
+}
+
+// IsValidRole checks whether a role string is one of the allowed application roles.
+func IsValidRole(role string) bool {
+	_, ok := RoleIDByCode(role)
+	return ok
+}
+
+// IsAdminRole checks whether a role has access to admin/management mode.
+func IsAdminRole(role string) bool {
+	return role == RoleSuperAdmin || role == RoleAdmin
+}
 
 // User represents a safe, public-facing authenticated user object (no password hash).
 type User struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
 	Email     string    `json:"email"`
+	RoleID    uint8     `json:"role_id"`
+	Role      string    `json:"role"`
 	CreatedAt time.Time `json:"created_at"`
 }
 

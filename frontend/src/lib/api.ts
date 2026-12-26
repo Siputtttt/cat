@@ -4,11 +4,243 @@ export interface HealthResponse {
   database?: string
 }
 
+export type UserRole = 'superadmin' | 'admin' | 'user'
+
 export interface User {
   id: string
   name: string
   email: string
+  role_id: number
+  role: UserRole
   created_at: string
+}
+
+export interface AdminUser {
+  id: string
+  name: string
+  email: string
+  role_id: number
+  role: UserRole
+  total_sessions: number
+  created_at: string
+  last_active_at: string | null
+}
+
+export type QuestionCategory = 'TWK' | 'TIU' | 'TKP'
+export type QuestionDifficulty = 'easy' | 'medium' | 'hard'
+export type OptionKey = 'A' | 'B' | 'C' | 'D' | 'E'
+
+export type QuestionStatus = 0 | 1 | 2
+export const QUESTION_STATUS = {
+  PENDING: 0 as QuestionStatus,
+  ACTIVE: 1 as QuestionStatus,
+  REVISION: 2 as QuestionStatus,
+} as const
+
+export interface AdminQuestionOption {
+  key: OptionKey
+  text: string
+  score: number
+}
+
+export interface AdminQuestion {
+  id: string
+  user_id: string | null
+  creator_name: string | null
+  creator_role: UserRole | null
+  category: QuestionCategory
+  topic: string
+  difficulty: QuestionDifficulty
+  prompt: string
+  image_url: string | null
+  options: AdminQuestionOption[]
+  explanation: string
+  is_active: QuestionStatus
+  review_note: string | null
+  created_at: string
+}
+
+export interface QuestionCategoryQuota {
+  category: QuestionCategory
+  active: number
+  pending: number
+  revision: number
+  inactive: number
+  target: number
+}
+
+export interface QuestionCreatorOption {
+  id: string
+  name: string
+  role: UserRole
+}
+
+export interface AdminQuestionsParams {
+  category?: QuestionCategory | ''
+  difficulty?: QuestionDifficulty | ''
+  is_active?: '0' | '1' | '2' | ''
+  user_id?: string
+  search?: string
+  limit?: number | 'all'
+  offset?: number
+}
+
+export interface AdminQuestionsResponse {
+  questions: AdminQuestion[]
+  total: number
+  limit: number
+  offset: number
+  summary: QuestionCategoryQuota[]
+  creators?: QuestionCreatorOption[]
+}
+
+export interface AdminQuestionPayload {
+  id?: string
+  category: QuestionCategory
+  topic: string
+  difficulty: QuestionDifficulty
+  prompt: string
+  image_url: string | null
+  options: AdminQuestionOption[]
+  explanation: string
+  is_active?: QuestionStatus
+  review_note?: string | null
+}
+
+export interface QuestionPackage {
+  id: string
+  user_id: string | null
+  creator_name: string | null
+  creator_role: UserRole | null
+  title: string
+  description: string
+  duration_minutes: number
+  question_ids: string[]
+  twk_count: number
+  tiu_count: number
+  tkp_count: number
+  total_questions: number
+  is_active: boolean
+  created_at: string
+}
+
+export interface QuestionPackagesParams {
+  user_id?: string
+  is_active?: 'true' | 'false' | ''
+  search?: string
+  limit?: number | 'all'
+  offset?: number
+}
+
+export interface QuestionPackagesResponse {
+  packages: QuestionPackage[]
+  total: number
+  limit: number
+  offset: number
+  default_duration: number
+  availability: QuestionCategoryQuota[]
+  creators?: QuestionCreatorOption[]
+}
+
+export interface PackagePoolQuestion {
+  id: string
+  category: QuestionCategory
+  topic: string
+  difficulty: QuestionDifficulty
+  prompt: string
+  creator_name: string | null
+}
+
+export interface PackagePoolResponse {
+  questions: PackagePoolQuestion[]
+  targets: QuestionCategoryQuota[]
+  default_duration: number
+}
+
+export interface QuestionPackagePayload {
+  title: string
+  description: string
+  duration_minutes: number
+  question_ids: string[]
+  is_active: boolean
+}
+
+export type TrafficRange = '1h' | '24h' | '7d'
+
+export interface TrafficSummary {
+  total_requests: number
+  unique_ips: number
+  active_users: number
+  rate_limited_requests: number
+  error_4xx: number
+  error_5xx: number
+  failed_logins: number
+  forbidden_probes: number
+  avg_duration_ms: number
+  suspicious_ip_count: number
+}
+
+export interface TrafficBucket {
+  bucket: string
+  label: string
+  total_requests: number
+  rate_limited_requests: number
+  error_requests: number
+}
+
+export interface UserTrafficEntry {
+  user_id: string
+  user_name: string
+  user_email: string
+  user_role: UserRole
+  request_count: number
+  unique_ips: number
+  error_count: number
+  last_path: string
+  last_seen_at: string
+}
+
+export interface IPTrafficEntry {
+  ip_address: string
+  request_count: number
+  rate_limited_count: number
+  failed_login_count: number
+  forbidden_count: number
+  error_count: number
+  unique_users: number
+  top_path: string
+  last_seen_at: string
+  risk_level: 'high' | 'medium' | 'low'
+}
+
+export interface TrafficAlertEntry {
+  id: number
+  ip_address: string
+  user_id: string | null
+  user_name: string | null
+  method: string
+  path: string
+  status_code: number
+  is_rate_limited: boolean
+  duration_ms: number
+  created_at: string
+}
+
+export interface AdminOverview {
+  total_users: number
+  superadmin_count: number
+  admin_count: number
+  regular_user_count: number
+  total_questions: number
+  active_sessions: number
+  finished_sessions: number
+  range: TrafficRange
+  generated_at: string
+  traffic_summary: TrafficSummary
+  traffic_series: TrafficBucket[]
+  top_users: UserTrafficEntry[]
+  top_ips: IPTrafficEntry[]
+  recent_alerts: TrafficAlertEntry[]
 }
 
 export interface SubtestConfig {
@@ -103,15 +335,36 @@ export interface LeaderboardResponse {
   my_best: LeaderboardEntry | null
 }
 
+export interface ApiErrorDetail {
+  code: string
+  message: string
+}
+
+export interface ApiEnvelope<T> {
+  success: boolean
+  message: string
+  data?: T
+  error?: ApiErrorDetail
+}
+
 export class ApiError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  code: string
+  constructor(status: number, message: string, code = 'API_ERROR') {
     super(message)
     this.status = status
+    this.code = code
   }
 }
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')
+
+export function resolveAssetUrl(url: string | null | undefined): string {
+  if (!url) return ''
+  if (url.startsWith('http://') || url.startsWith('https://')) return url
+  if (url.startsWith('/') && API_BASE) return `${API_BASE}${url}`
+  return url
+}
 
 async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 8000): Promise<T> {
   const controller = new AbortController()
@@ -119,7 +372,7 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 8000
   try {
     const headers = new Headers(init.headers)
     headers.set('Accept', 'application/json')
-    if (init.body && !headers.has('Content-Type')) {
+    if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json')
     }
 
@@ -130,12 +383,34 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 8000
       signal: controller.signal,
     })
 
-    const data = await res.json().catch(() => ({}))
-    if (!res.ok) {
-      const msg = typeof data?.error === 'string' ? data.error : `Terjadi kesalahan (HTTP ${res.status})`
-      throw new ApiError(res.status, msg)
+    const body = (await res.json().catch(() => ({}))) as Partial<ApiEnvelope<T>> & {
+      error?: ApiErrorDetail | string
     }
-    return data as T
+
+    if (!res.ok || body.success === false) {
+      if (
+        res.status === 401 &&
+        path !== '/api/auth/login' &&
+        path !== '/api/auth/register' &&
+        path !== '/api/auth/me' &&
+        typeof window !== 'undefined'
+      ) {
+        window.dispatchEvent(new Event('tes-casn:unauthorized'))
+      }
+      const errObj = typeof body.error === 'object' && body.error !== null ? body.error : undefined
+      const msg =
+        errObj?.message ||
+        (typeof body.error === 'string' ? body.error : '') ||
+        (typeof body.message === 'string' ? body.message : '') ||
+        `Terjadi kesalahan (HTTP ${res.status})`
+      const code = errObj?.code || `HTTP_${res.status}`
+      throw new ApiError(res.status, msg, code)
+    }
+
+    if ('data' in body && body.data !== undefined) {
+      return body.data as T
+    }
+    return body as T
   } finally {
     window.clearTimeout(timer)
   }
@@ -174,4 +449,113 @@ export const api = {
 
   leaderboard: (mode: 'tryout_skd' | 'practice' = 'tryout_skd', limit = 20) =>
     request<LeaderboardResponse>(`/api/leaderboard?mode=${encodeURIComponent(mode)}&limit=${limit}`),
+
+  adminOverview: (range: TrafficRange = '24h') =>
+    request<AdminOverview>(`/api/admin/overview?range=${encodeURIComponent(range)}`),
+  adminListUsers: () => request<{ users: AdminUser[] }>('/api/admin/users'),
+  adminCreateUser: (payload: { name: string; email: string; role: UserRole; password: string }) =>
+    request<{ user: AdminUser }>('/api/admin/users', { method: 'POST', body: JSON.stringify(payload) }),
+  adminUpdateUser: (
+    id: string,
+    payload: { name: string; email: string; role: UserRole; password?: string },
+  ) =>
+    request<{ user: AdminUser }>(`/api/admin/users/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  adminDeleteUser: (id: string) =>
+    request<{ id: string }>(`/api/admin/users/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  adminListQuestions: (params: AdminQuestionsParams = {}) => {
+    const qs = new URLSearchParams()
+    if (params.category) qs.set('category', params.category)
+    if (params.difficulty) qs.set('difficulty', params.difficulty)
+    if (params.is_active) qs.set('is_active', params.is_active)
+    if (params.user_id) qs.set('user_id', params.user_id)
+    if (params.search) qs.set('search', params.search)
+    if (params.limit !== undefined) qs.set('limit', String(params.limit))
+    if (typeof params.offset === 'number') qs.set('offset', String(params.offset))
+    const query = qs.toString()
+    return request<AdminQuestionsResponse>(`/api/admin/questions${query ? `?${query}` : ''}`)
+  },
+  adminCreateQuestion: (payload: AdminQuestionPayload) =>
+    request<{ question: AdminQuestion }>('/api/admin/questions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  adminUpdateQuestion: (id: string, payload: Omit<AdminQuestionPayload, 'id'>) =>
+    request<{ question: AdminQuestion }>(`/api/admin/questions/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  adminSetQuestionStatus: (id: string, status: QuestionStatus, reviewNote?: string | null) =>
+    request<{ question: AdminQuestion }>(`/api/admin/questions/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        is_active: status,
+        ...(reviewNote !== undefined ? { review_note: reviewNote } : {}),
+      }),
+    }),
+  adminDeleteQuestion: (id: string) =>
+    request<{ id: string }>(`/api/admin/questions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  adminUploadQuestionImage: (file: File) => {
+    const fd = new FormData()
+    fd.append('image', file)
+    return request<{ image_url: string }>(
+      '/api/admin/questions/upload-image',
+      { method: 'POST', body: fd },
+      20000,
+    )
+  },
+  adminBulkSetQuestionsStatus: (ids: string[], status: QuestionStatus, reviewNote?: string | null) =>
+    request<{ affected: number }>('/api/admin/questions/bulk-status', {
+      method: 'POST',
+      body: JSON.stringify({
+        ids,
+        is_active: status,
+        ...(reviewNote !== undefined ? { review_note: reviewNote } : {}),
+      }),
+    }),
+  adminBulkDeleteQuestions: (ids: string[]) =>
+    request<{ affected: number }>('/api/admin/questions/bulk-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
+
+  adminListPackages: (params: QuestionPackagesParams = {}) => {
+    const qs = new URLSearchParams()
+    if (params.user_id) qs.set('user_id', params.user_id)
+    if (params.is_active) qs.set('is_active', params.is_active)
+    if (params.search) qs.set('search', params.search)
+    if (params.limit !== undefined) qs.set('limit', String(params.limit))
+    if (typeof params.offset === 'number') qs.set('offset', String(params.offset))
+    const query = qs.toString()
+    return request<QuestionPackagesResponse>(`/api/admin/packages${query ? `?${query}` : ''}`)
+  },
+  adminListPackagePool: () => request<PackagePoolResponse>('/api/admin/packages/pool'),
+  adminCreatePackage: (payload: QuestionPackagePayload) =>
+    request<{ package: QuestionPackage }>('/api/admin/packages', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  adminUpdatePackage: (id: string, payload: QuestionPackagePayload) =>
+    request<{ package: QuestionPackage }>(`/api/admin/packages/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  adminSetPackageActive: (id: string, isActive: boolean) =>
+    request<{ package: QuestionPackage }>(`/api/admin/packages/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_active: isActive }),
+    }),
+  adminBulkSetPackagesActive: (ids: string[], isActive: boolean) =>
+    request<{ affected: number }>('/api/admin/packages/bulk-status', {
+      method: 'POST',
+      body: JSON.stringify({ ids, is_active: isActive }),
+    }),
+  adminBulkDeletePackages: (ids: string[]) =>
+    request<{ affected: number }>('/api/admin/packages/bulk-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
 }

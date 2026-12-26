@@ -2,9 +2,12 @@ package config
 
 import (
 	"bufio"
+	"net"
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/go-sql-driver/mysql"
 )
 
 // Config holds runtime configuration loaded from environment variables.
@@ -12,9 +15,19 @@ type Config struct {
 	Env             string
 	Port            string
 	AllowedOrigins  []string
+	DBHost          string
+	DBPort          string
+	DBUser          string
+	DBPassword      string
+	DBName          string
+	DBTLS           string
 	DBDSN           string
 	CookieSecure    bool
 	SessionTTLHours int
+	AdminName       string
+	AdminEmail      string
+	AdminPassword   string
+	AdminRole       string
 }
 
 // Load reads optional .env file (without overriding existing env vars) and returns Config.
@@ -24,14 +37,54 @@ func Load() Config {
 	env := getEnv("APP_ENV", "development")
 	cookieSecureDefault := env == "production"
 
-	return Config{
+	cfg := Config{
 		Env:             env,
 		Port:            getEnv("PORT", "8080"),
 		AllowedOrigins:  parseCSV(getEnv("ALLOWED_ORIGINS", "http://localhost:5173")),
-		DBDSN:           strings.TrimSpace(os.Getenv("DB_DSN")),
+		DBHost:          getEnv("DB_HOST", ""),
+		DBPort:          getEnv("DB_PORT", "3306"),
+		DBUser:          getEnv("DB_USER", ""),
+		DBPassword:      os.Getenv("DB_PASSWORD"),
+		DBName:          getEnv("DB_NAME", ""),
+		DBTLS:           getEnv("DB_TLS", ""),
 		CookieSecure:    parseBool(getEnv("COOKIE_SECURE", ""), cookieSecureDefault),
 		SessionTTLHours: parseInt(getEnv("SESSION_TTL_HOURS", "168"), 168),
+		AdminName:       getEnv("ADMIN_NAME", "Super Admin"),
+		AdminEmail:      strings.ToLower(getEnv("ADMIN_EMAIL", "")),
+		AdminPassword:   os.Getenv("ADMIN_PASSWORD"),
+		AdminRole:       strings.ToLower(getEnv("ADMIN_ROLE", "superadmin")),
 	}
+	cfg.DBDSN = BuildMySQLDSN(cfg)
+	return cfg
+}
+
+// BuildMySQLDSN safely formats split MySQL settings using go-sql-driver/mysql.
+// Returns empty string when required connection fields are missing.
+func BuildMySQLDSN(cfg Config) string {
+	if cfg.DBHost == "" || cfg.DBUser == "" || cfg.DBName == "" {
+		return ""
+	}
+	port := cfg.DBPort
+	if port == "" {
+		port = "3306"
+	}
+
+	mc := mysql.NewConfig()
+	mc.User = cfg.DBUser
+	mc.Passwd = cfg.DBPassword
+	mc.Net = "tcp"
+	mc.Addr = net.JoinHostPort(cfg.DBHost, port)
+	mc.DBName = cfg.DBName
+	mc.ParseTime = true
+	mc.Loc = JakartaLocation()
+	mc.Params = map[string]string{
+		"charset":   "utf8mb4",
+		"time_zone": "'+07:00'",
+	}
+	if cfg.DBTLS != "" {
+		mc.TLSConfig = cfg.DBTLS
+	}
+	return mc.FormatDSN()
 }
 
 func loadDotEnv(path string) {
@@ -52,8 +105,7 @@ func loadDotEnv(path string) {
 			continue
 		}
 		key = strings.TrimSpace(key)
-		val = strings.TrimSpace(val)
-		val = strings.Trim(val, `"'`)
+		val = unquoteEnvValue(strings.TrimSpace(val))
 		if key == "" {
 			continue
 		}
@@ -61,6 +113,15 @@ func loadDotEnv(path string) {
 			_ = os.Setenv(key, val)
 		}
 	}
+}
+
+func unquoteEnvValue(val string) string {
+	if len(val) >= 2 {
+		if (val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'') {
+			return val[1 : len(val)-1]
+		}
+	}
+	return val
 }
 
 func getEnv(key, fallback string) string {

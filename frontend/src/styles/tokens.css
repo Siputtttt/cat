@@ -1,34 +1,57 @@
 :root {
-  --bg: #f8fafc;
+  /* Warm stone neutral surfaces — calm & low glare for long reading sessions */
+  --bg: #f5f5f3;
   --surface: #ffffff;
-  --surface-muted: #f1f5f9;
-  --border: #e2e8f0;
-  --text: #0f172a;
-  --text-muted: #475569;
-  --accent: #2563eb;
-  --accent-soft: #eff6ff;
-  --status-answered: #0f766e;
+  --surface-subtle: #fafaf8;
+  --surface-muted: #efefec;
+  --border: #e3e3de;
+  --border-strong: #cfcfc8;
+  --text: #1c1d1a;
+  --text-muted: #52554e;
+  --text-subtle: #62665e;
+
+  /* Calm deep emerald-teal primary accent */
+  --accent: #0f766e;
+  --accent-hover: #0d625c;
+  --accent-soft: #e7f4f2;
+  --accent-contrast: #ffffff;
+
+  /* Restrained semantic status colors */
+  --status-answered: #2b6cb0;
   --status-flagged: #b45309;
   --status-correct: #15803d;
   --status-danger: #b91c1c;
 
   --radius-sm: 8px;
   --radius-md: 12px;
+  --radius-lg: 16px;
   --radius-pill: 9999px;
-  --font-sans: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-heading: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 [data-theme='dark'] {
-  --bg: #0b1120;
-  --surface: #111827;
-  --surface-muted: #1e293b;
-  --border: #1f2937;
-  --text: #f8fafc;
-  --text-muted: #94a3b8;
-  --accent: #60a5fa;
-  --accent-soft: #172554;
-  --status-answered: #2dd4bf;
-  --status-flagged: #fbbf24;
+  /* Warm deep charcoal-pine — gentle contrast without harsh blue glare */
+  --bg: #111312;
+  --surface: #181b1a;
+  --surface-subtle: #1c201e;
+  --surface-muted: #242927;
+  --border: #2a302d;
+  --border-strong: #39423e;
+  --text: #f1f3f1;
+  --text-muted: #a1aba6;
+  --text-subtle: #828e88;
+
+  /* Soft crisp teal accent */
+  --accent: #2dd4bf;
+  --accent-hover: #5eead4;
+  --accent-soft: #132e2b;
+  --accent-contrast: #0d1615;
+
+  /* Balanced semantic colors for dark surfaces */
+  --status-answered: #60a5fa;
+  --status-flagged: #f5b942;
   --status-correct: #4ade80;
   --status-danger: #f87171;
 }

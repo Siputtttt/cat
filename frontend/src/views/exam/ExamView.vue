@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { api, ApiError, type SessionDetail, type SessionQuestion } from '../lib/api'
+import { api, ApiError, resolveAssetUrl, type SessionDetail, type SessionQuestion } from '../../lib/api'
+import { alertError, alertInfo, confirmAction, toastSuccess, toastWarning } from '../../lib/alert'
 
 const route = useRoute()
 const router = useRouter()
@@ -14,7 +15,7 @@ const currentIndex = ref(0)
 const remainingSeconds = ref(0)
 const saveStatus = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
 const submitting = ref(false)
-const showSubmitModal = ref(false)
+const confirmingSubmit = ref(false)
 const showNavDrawer = ref(false)
 
 let timerId: number | undefined
@@ -61,6 +62,7 @@ async function loadSession() {
     startTimer()
   } catch (err) {
     errorMsg.value = err instanceof ApiError ? err.message : 'Gagal memuat sesi ujian.'
+    alertError('Gagal Memuat Ujian', errorMsg.value)
   } finally {
     loading.value = false
   }
@@ -73,6 +75,7 @@ function startTimer() {
     remainingSeconds.value = secs
     if (secs <= 0) {
       stopTimer()
+      alertInfo('Waktu Ujian Habis', 'Jawabanmu sedang dikumpulkan secara otomatis.')
       submitExam(true)
     }
   }, 1000)
@@ -96,6 +99,7 @@ async function persistAnswer(q: SessionQuestion) {
   } catch (err) {
     saveStatus.value = 'error'
     if (err instanceof ApiError && err.status === 409) {
+      toastWarning('Sesi ujian sudah berakhir', 'Mengarahkan ke halaman pembahasan.')
       router.replace(`/review/${sessionId}`)
     }
   }
@@ -122,28 +126,51 @@ function goTo(index: number) {
   showNavDrawer.value = false
 }
 
+async function requestSubmitExam() {
+  if (!detail.value || submitting.value || confirmingSubmit.value) return
+  confirmingSubmit.value = true
+  try {
+    const flaggedText = flaggedCount.value > 0 ? ` (${flaggedCount.value} ditandai ragu-ragu)` : ''
+    const ok = await confirmAction({
+      title: 'Selesaikan ujian sekarang?',
+      text: `Kamu sudah menjawab ${answeredCount.value} dari ${detail.value.questions.length} soal${flaggedText}. Setelah dikumpulkan, jawaban tidak dapat diubah lagi.`,
+      confirmText: 'Ya, Kumpulkan',
+      cancelText: 'Kembali ke Soal',
+      icon: flaggedCount.value > 0 ? 'warning' : 'question',
+    })
+    if (ok) {
+      await submitExam(false)
+    }
+  } finally {
+    confirmingSubmit.value = false
+  }
+}
+
 async function submitExam(isAuto = false) {
   if (submitting.value) return
   submitting.value = true
   stopTimer()
   try {
     await api.submitSession(sessionId)
+    if (!isAuto) {
+      toastSuccess('Ujian selesai!', 'Skor dan pembahasan sudah siap dilihat.')
+    }
     router.replace(`/review/${sessionId}`)
   } catch (err) {
     if (!isAuto) {
       errorMsg.value = err instanceof ApiError ? err.message : 'Gagal menyelesaikan ujian.'
+      alertError('Gagal Mengumpulkan Ujian', errorMsg.value)
       startTimer()
     } else {
       router.replace(`/review/${sessionId}`)
     }
   } finally {
     submitting.value = false
-    showSubmitModal.value = false
   }
 }
 
 function handleKeydown(ev: KeyboardEvent) {
-  if (showSubmitModal.value || !currentQuestion.value) return
+  if (confirmingSubmit.value || !currentQuestion.value) return
   const tag = (ev.target as HTMLElement | null)?.tagName
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
 
@@ -202,7 +229,7 @@ onBeforeUnmount(() => {
             type="button"
             class="finish-btn"
             :disabled="!detail || submitting"
-            @click="showSubmitModal = true"
+            @click="requestSubmitExam"
           >
             Selesai
           </button>
@@ -228,7 +255,7 @@ onBeforeUnmount(() => {
           <p class="q-prompt">{{ currentQuestion.prompt }}</p>
           <img
             v-if="currentQuestion.image_url"
-            :src="currentQuestion.image_url"
+            :src="resolveAssetUrl(currentQuestion.image_url)"
             alt="Ilustrasi soal"
             class="q-image"
           />
@@ -281,7 +308,7 @@ onBeforeUnmount(() => {
             v-else
             type="button"
             class="ctrl-btn next-btn"
-            @click="showSubmitModal = true"
+            @click="requestSubmitExam"
           >
             Kumpulkan
           </button>
@@ -327,26 +354,6 @@ onBeforeUnmount(() => {
           <span><i class="swatch"></i> Kosong</span>
         </div>
       </aside>
-    </div>
-
-    <div v-if="showSubmitModal && detail" class="modal-backdrop" @click.self="showSubmitModal = false">
-      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="submit-title">
-        <h2 id="submit-title">Selesaikan ujian sekarang?</h2>
-        <p class="tabular-nums">
-          Kamu sudah menjawab <strong>{{ answeredCount }}</strong> dari
-          <strong>{{ detail.questions.length }}</strong> soal
-          <span v-if="flaggedCount > 0"> ({{ flaggedCount }} ditandai ragu-ragu)</span>.
-          Setelah dikumpulkan, jawaban tidak dapat diubah lagi.
-        </p>
-        <div class="modal-actions">
-          <button type="button" class="ctrl-btn" @click="showSubmitModal = false">
-            Kembali ke Soal
-          </button>
-          <button type="button" class="finish-btn" :disabled="submitting" @click="submitExam(false)">
-            {{ submitting ? 'Menghitung skor...' : 'Ya, Kumpulkan' }}
-          </button>
-        </div>
-      </div>
     </div>
   </div>
 </template>

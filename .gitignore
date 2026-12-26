@@ -29,8 +29,9 @@ coverage/
 __pycache__/
 *.py[cod]
 
-# Go binaries
+# Go binaries & local uploads
 backend/bin/
+backend/uploads/
 
 # OS & editors
 .DS_Store

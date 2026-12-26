@@ -33,7 +33,7 @@ Cukup `go run main.go` — backend otomatis membaca `.env`, membuat tabel MySQL,
 ```bash
 cd backend
 cp .env.example .env
-# Edit DB_DSN sesuai user/password MySQL kamu, lalu jalankan:
+# Edit DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME sesuai MySQL kamu, lalu jalankan:
 go run main.go
 ```
 
@@ -41,7 +41,7 @@ Atau jalankan backend Go lewat Docker (semua file Docker ada di folder `backend/
 
 ```bash
 cd backend
-# Pastikan backend/.env sudah ada; bila MySQL ada di host, pakai host.docker.internal:3306 pada DB_DSN
+# Pastikan backend/.env sudah ada; bila MySQL ada di host, pakai DB_HOST=host.docker.internal
 docker compose up -d --build
 ```
 

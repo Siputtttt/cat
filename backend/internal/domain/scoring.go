@@ -18,12 +18,23 @@ const (
 	StatusActive   = "active"
 	StatusFinished = "finished"
 
+	// Question moderation/review statuses stored in questions.is_active.
+	QuestionStatusPending  = 0 // Menunggu Cek Superadmin
+	QuestionStatusActive   = 1 // Aktif (sudah disetujui & tampil di ujian)
+	QuestionStatusRevision = 2 // Perlu Revisi (ditolak / diminta edit kembali)
+
 	SubmitGraceWindow = 5 * time.Second
 )
+
+// IsValidQuestionStatus checks whether status is one of the allowed question review states (0, 1, 2).
+func IsValidQuestionStatus(status int) bool {
+	return status == QuestionStatusPending || status == QuestionStatusActive || status == QuestionStatusRevision
+}
 
 // QuestionInput is used when validating and importing question bank JSON files.
 type QuestionInput struct {
 	ID          string        `json:"id"`
+	UserID      *string       `json:"user_id,omitempty"`
 	Category    string        `json:"category"`
 	Topic       string        `json:"topic"`
 	Difficulty  string        `json:"difficulty"`

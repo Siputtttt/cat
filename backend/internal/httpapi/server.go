@@ -31,6 +31,25 @@ type Store interface {
 	SaveAnswer(ctx context.Context, sessionID, userID, questionID string, selectedKey *string, isFlagged bool) error
 	SubmitSession(ctx context.Context, sessionID, userID string) (store.SessionSummary, error)
 	GetLeaderboard(ctx context.Context, mode string, limit int, currentUserID string) (store.LeaderboardResponse, error)
+	GetAdminOverview(ctx context.Context, rangeKey string) (store.AdminOverview, error)
+	ListAdminUsers(ctx context.Context) ([]store.AdminUserEntry, error)
+	CreateAdminUser(ctx context.Context, params store.AdminCreateUserParams) (store.AdminUserEntry, error)
+	UpdateAdminUser(ctx context.Context, params store.AdminUpdateUserParams) (store.AdminUserEntry, error)
+	DeleteAdminUser(ctx context.Context, id string) error
+	ListAdminQuestions(ctx context.Context, filter store.AdminQuestionFilter, includeCreators bool) (store.AdminQuestionsResponse, error)
+	CreateAdminQuestion(ctx context.Context, q domain.QuestionInput, status int, reviewNote *string) (store.AdminQuestionEntry, error)
+	UpdateAdminQuestion(ctx context.Context, q domain.QuestionInput, status *int, reviewNote *string, actorUserID string, isSuperAdmin bool) (store.AdminQuestionEntry, error)
+	SetAdminQuestionStatus(ctx context.Context, id string, status int, reviewNote *string, actorUserID string, isSuperAdmin bool) (store.AdminQuestionEntry, error)
+	DeleteAdminQuestion(ctx context.Context, id, actorUserID string, isSuperAdmin bool) error
+	BulkSetAdminQuestionsStatus(ctx context.Context, ids []string, status int, reviewNote *string, actorUserID string, isSuperAdmin bool) (int, error)
+	BulkSoftDeleteAdminQuestions(ctx context.Context, ids []string, actorUserID string, isSuperAdmin bool) (int, error)
+	ListQuestionPackages(ctx context.Context, filter store.QuestionPackageFilter, actorUserID string, isSuperAdmin bool) (store.QuestionPackagesResponse, error)
+	ListPackagePoolQuestions(ctx context.Context, actorUserID string, isSuperAdmin bool) (store.PackagePoolResponse, error)
+	CreateQuestionPackage(ctx context.Context, input store.QuestionPackageInput, actorUserID string, isSuperAdmin bool) (store.QuestionPackageEntry, error)
+	UpdateQuestionPackage(ctx context.Context, id string, input store.QuestionPackageInput, actorUserID string, isSuperAdmin bool) (store.QuestionPackageEntry, error)
+	SetQuestionPackageActive(ctx context.Context, id string, isActive bool, actorUserID string, isSuperAdmin bool) (store.QuestionPackageEntry, error)
+	BulkSetQuestionPackagesActive(ctx context.Context, ids []string, isActive bool, actorUserID string, isSuperAdmin bool) (int, error)
+	BulkSoftDeleteQuestionPackages(ctx context.Context, ids []string, actorUserID string, isSuperAdmin bool) (int, error)
 }
 
 type apiServer struct {
@@ -43,6 +62,11 @@ type apiServer struct {
 
 // NewHandler wires routes and middleware into a single http.Handler.
 func NewHandler(cfg config.Config, logger *slog.Logger, st Store) http.Handler {
+	return NewHandlerWithRecorder(cfg, logger, st, nil)
+}
+
+// NewHandlerWithRecorder wires routes and middleware with optional async traffic logging.
+func NewHandlerWithRecorder(cfg config.Config, logger *slog.Logger, st Store, recorder *TrafficRecorder) http.Handler {
 	s := &apiServer{
 		cfg:           cfg,
 		logger:        logger,
@@ -67,10 +91,39 @@ func NewHandler(cfg config.Config, logger *slog.Logger, st Store) http.Handler {
 	mux.HandleFunc("POST /api/sessions/{id}/submit", s.requireAuth(s.handleSubmitSession))
 
 	mux.HandleFunc("GET /api/leaderboard", s.handleLeaderboard)
+	mux.HandleFunc("GET /uploads/questions/{filename}", s.handleServeQuestionImage)
+
+	adminMux := http.NewServeMux()
+	adminMux.Handle("GET /overview", s.requireSuperAdminHandler(http.HandlerFunc(s.handleAdminOverview)))
+	adminMux.Handle("GET /users", s.requireSuperAdminHandler(http.HandlerFunc(s.handleAdminListUsers)))
+	adminMux.Handle("POST /users", s.requireSuperAdminHandler(http.HandlerFunc(s.handleAdminCreateUser)))
+	adminMux.Handle("PATCH /users/{id}", s.requireSuperAdminHandler(http.HandlerFunc(s.handleAdminUpdateUser)))
+	adminMux.Handle("DELETE /users/{id}", s.requireSuperAdminHandler(http.HandlerFunc(s.handleAdminDeleteUser)))
+	adminMux.HandleFunc("GET /questions", s.handleAdminListQuestions)
+	adminMux.HandleFunc("POST /questions/upload-image", s.handleAdminUploadQuestionImage)
+	adminMux.HandleFunc("POST /questions", s.handleAdminCreateQuestion)
+	adminMux.HandleFunc("PUT /questions/{id}", s.handleAdminUpdateQuestion)
+	adminMux.HandleFunc("PATCH /questions/{id}/status", s.handleAdminSetQuestionStatus)
+	adminMux.HandleFunc("POST /questions/bulk-status", s.handleAdminBulkSetQuestionStatus)
+	adminMux.HandleFunc("POST /questions/bulk-delete", s.handleAdminBulkDeleteQuestions)
+	adminMux.HandleFunc("DELETE /questions/{id}", s.handleAdminDeleteQuestion)
+	adminMux.HandleFunc("GET /packages", s.handleAdminListPackages)
+	adminMux.HandleFunc("GET /packages/pool", s.handleAdminListPackagePool)
+	adminMux.HandleFunc("POST /packages", s.handleAdminCreatePackage)
+	adminMux.HandleFunc("PUT /packages/{id}", s.handleAdminUpdatePackage)
+	adminMux.HandleFunc("PATCH /packages/{id}/status", s.handleAdminSetPackageStatus)
+	adminMux.HandleFunc("POST /packages/bulk-status", s.handleAdminBulkSetPackageStatus)
+	adminMux.HandleFunc("POST /packages/bulk-delete", s.handleAdminBulkDeletePackages)
+	adminHandler := s.requireAdminHandler(http.StripPrefix("/api/admin", adminMux))
+	mux.Handle("/api/admin", s.requireAdminHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusNotFound, ErrCodeNotFound, "Endpoint admin tidak ditemukan.")
+	})))
+	mux.Handle("/api/admin/", adminHandler)
 
 	var handler http.Handler = mux
 	handler = withCORS(cfg.AllowedOrigins, handler)
 	handler = withSecurityHeaders(handler)
+	handler = withTrafficCapture(recorder, handler)
 	handler = withRequestLog(logger, handler)
 	handler = withRecover(logger, handler)
 	return handler
@@ -82,14 +135,22 @@ func (s *apiServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 	if err := s.store.Ping(ctx); err != nil {
 		s.logger.Error("health db ping failed", "error", err)
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-			"status":   "degraded",
-			"service":  "tes-casn-api",
-			"database": "unreachable",
+		writeJSON(w, http.StatusServiceUnavailable, APIResponse{
+			Success: false,
+			Message: "Layanan tidak tersedia sementara.",
+			Data: map[string]string{
+				"status":   "degraded",
+				"service":  "tes-casn-api",
+				"database": "unreachable",
+			},
+			Error: &APIErrorDetail{
+				Code:    ErrCodeServiceUnavailable,
+				Message: "Koneksi database sedang bermasalah.",
+			},
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{
+	writeSuccess(w, http.StatusOK, "Layanan aktif.", map[string]string{
 		"status":   "ok",
 		"service":  "tes-casn-api",
 		"database": "ok",
@@ -100,12 +161,10 @@ func (s *apiServer) handleSKDConfig(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.store.GetSKDConfig(r.Context(), "umum")
 	if err != nil {
 		s.logger.Error("failed loading skd config", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{
-			"error": "Gagal memuat konfigurasi SKD.",
-		})
+		writeError(w, http.StatusInternalServerError, ErrCodeInternal, "Gagal memuat konfigurasi SKD.")
 		return
 	}
-	writeJSON(w, http.StatusOK, cfg)
+	writeSuccess(w, http.StatusOK, "Konfigurasi SKD berhasil dimuat.", cfg)
 }
 
 func (s *apiServer) resolveUser(r *http.Request) (auth.User, bool) {
@@ -117,6 +176,7 @@ func (s *apiServer) resolveUser(r *http.Request) (auth.User, bool) {
 	if err != nil {
 		return auth.User{}, false
 	}
+	markTrafficUser(r, u.ID)
 	return u, true
 }
 
@@ -124,20 +184,39 @@ func (s *apiServer) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		u, ok := s.resolveUser(r)
 		if !ok {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{
-				"error": "Silakan masuk terlebih dahulu.",
-			})
+			writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "Silakan masuk terlebih dahulu.")
 			return
 		}
 		next(w, r.WithContext(auth.WithUser(r.Context(), u)))
 	}
 }
 
+func (s *apiServer) requireAdminHandler(next http.Handler) http.Handler {
+	return http.HandlerFunc(s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		u, ok := auth.UserFromContext(r.Context())
+		if !ok || !auth.IsAdminRole(u.Role) {
+			writeError(w, http.StatusForbidden, ErrCodeForbidden, "Akses khusus admin atau superadmin.")
+			return
+		}
+		next.ServeHTTP(w, r)
+	}))
+}
+
+func (s *apiServer) requireSuperAdminHandler(next http.Handler) http.Handler {
+	return http.HandlerFunc(s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		u, ok := auth.UserFromContext(r.Context())
+		if !ok || u.Role != auth.RoleSuperAdmin {
+			writeError(w, http.StatusForbidden, ErrCodeForbidden, "Akses khusus superadmin.")
+			return
+		}
+		next.ServeHTTP(w, r)
+	}))
+}
+
 func (s *apiServer) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if !s.authLimiter.allow("auth:" + clientIP(r)) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": "Terlalu banyak percobaan. Coba lagi sebentar.",
-		})
+		markTrafficRateLimited(r)
+		writeError(w, http.StatusTooManyRequests, ErrCodeTooManyRequests, "Terlalu banyak percobaan. Coba lagi sebentar.")
 		return
 	}
 
@@ -147,56 +226,56 @@ func (s *apiServer) handleRegister(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	if err := readJSON(w, r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Format data tidak valid."})
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Format data tidak valid.")
 		return
 	}
 
 	name := strings.TrimSpace(req.Name)
 	email := strings.ToLower(strings.TrimSpace(req.Email))
 	if len(name) < 2 || len(name) > 100 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Nama harus terdiri dari 2–100 karakter."})
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Nama harus terdiri dari 2–100 karakter.")
 		return
 	}
 	if _, err := mail.ParseAddress(email); err != nil || len(email) > 191 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Format email tidak valid."})
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Format email tidak valid.")
 		return
 	}
 	if len(req.Password) < 8 || len(req.Password) > 72 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Kata sandi harus terdiri dari 8–72 karakter."})
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Kata sandi harus terdiri dari 8–72 karakter.")
 		return
 	}
 
 	hash, err := auth.HashPassword(req.Password)
 	if err != nil {
 		s.logger.Error("hash password failed", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Gagal membuat akun."})
+		writeError(w, http.StatusInternalServerError, ErrCodeInternal, "Gagal membuat akun.")
 		return
 	}
 
 	user, err := s.store.CreateUser(r.Context(), name, email, hash)
 	if errors.Is(err, store.ErrDuplicate) {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "Email sudah terdaftar."})
+		writeError(w, http.StatusConflict, ErrCodeConflict, "Email sudah terdaftar.")
 		return
 	}
 	if err != nil {
 		s.logger.Error("create user failed", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Gagal membuat akun."})
+		writeError(w, http.StatusInternalServerError, ErrCodeInternal, "Gagal membuat akun.")
 		return
 	}
 
 	if err := s.issueSession(r.Context(), w, user.ID); err != nil {
 		s.logger.Error("create auth session failed", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Akun dibuat, silakan masuk."})
+		writeError(w, http.StatusInternalServerError, ErrCodeInternal, "Akun dibuat, silakan masuk.")
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"user": user})
+	markTrafficUser(r, user.ID)
+	writeSuccess(w, http.StatusCreated, "Akun berhasil dibuat. Selamat datang!", map[string]any{"user": user})
 }
 
 func (s *apiServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if !s.authLimiter.allow("auth:" + clientIP(r)) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": "Terlalu banyak percobaan. Coba lagi sebentar.",
-		})
+		markTrafficRateLimited(r)
+		writeError(w, http.StatusTooManyRequests, ErrCodeTooManyRequests, "Terlalu banyak percobaan. Coba lagi sebentar.")
 		return
 	}
 
@@ -205,33 +284,36 @@ func (s *apiServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	if err := readJSON(w, r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Format data tidak valid."})
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Format data tidak valid.")
 		return
 	}
 
 	email := strings.ToLower(strings.TrimSpace(req.Email))
 	if email == "" || req.Password == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Email dan kata sandi wajib diisi."})
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Email dan kata sandi wajib diisi.")
 		return
 	}
 
 	row, err := s.store.GetUserByEmail(r.Context(), email)
 	if err != nil || !auth.VerifyPassword(row.PasswordHash, req.Password) {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Email atau kata sandi salah."})
+		writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "Email atau kata sandi salah.")
 		return
 	}
 
 	if err := s.issueSession(r.Context(), w, row.ID); err != nil {
 		s.logger.Error("create auth session failed", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Gagal memproses sesi login."})
+		writeError(w, http.StatusInternalServerError, ErrCodeInternal, "Gagal memproses sesi login.")
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	markTrafficUser(r, row.ID)
+	writeSuccess(w, http.StatusOK, "Berhasil masuk.", map[string]any{
 		"user": auth.User{
 			ID:        row.ID,
 			Name:      row.Name,
 			Email:     row.Email,
+			RoleID:    row.RoleID,
+			Role:      row.Role,
 			CreatedAt: row.CreatedAt,
 		},
 	})
@@ -242,7 +324,7 @@ func (s *apiServer) issueSession(ctx context.Context, w http.ResponseWriter, use
 	if err != nil {
 		return err
 	}
-	expiresAt := time.Now().UTC().Add(time.Duration(s.cfg.SessionTTLHours) * time.Hour)
+	expiresAt := config.Now().Add(time.Duration(s.cfg.SessionTTLHours) * time.Hour)
 	if err := s.store.CreateAuthSession(ctx, hash, userID, expiresAt); err != nil {
 		return err
 	}
@@ -255,12 +337,12 @@ func (s *apiServer) handleLogout(w http.ResponseWriter, r *http.Request) {
 		_ = s.store.DeleteAuthSession(r.Context(), auth.HashToken(raw))
 	}
 	auth.ClearSessionCookie(w, s.cfg.CookieSecure)
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	writeSuccess(w, http.StatusOK, "Berhasil keluar.", map[string]string{"status": "ok"})
 }
 
 func (s *apiServer) handleMe(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFromContext(r.Context())
-	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+	writeSuccess(w, http.StatusOK, "Profil pengguna berhasil dimuat.", map[string]any{"user": user})
 }
 
 func (s *apiServer) handleCreateSession(w http.ResponseWriter, r *http.Request) {
@@ -273,12 +355,12 @@ func (s *apiServer) handleCreateSession(w http.ResponseWriter, r *http.Request) 
 		DurationMinutes int    `json:"duration_minutes"`
 	}
 	if err := readJSON(w, r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Format data tidak valid."})
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Format data tidak valid.")
 		return
 	}
 
 	if req.Mode != domain.ModeTryoutSKD && req.Mode != domain.ModePractice {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Mode ujian tidak valid."})
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Mode ujian tidak valid.")
 		return
 	}
 
@@ -290,20 +372,20 @@ func (s *apiServer) handleCreateSession(w http.ResponseWriter, r *http.Request) 
 		DurationMinutes: req.DurationMinutes,
 	})
 	if errors.Is(err, store.ErrInvalidInput) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Parameter sesi tidak valid."})
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Parameter sesi tidak valid.")
 		return
 	}
 	if errors.Is(err, store.ErrNoQuestions) {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "Bank soal belum tersedia. Jalankan seed terlebih dahulu."})
+		writeError(w, http.StatusConflict, ErrCodeConflict, "Bank soal belum tersedia. Jalankan seed terlebih dahulu.")
 		return
 	}
 	if err != nil {
 		s.logger.Error("create exam session failed", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Gagal membuat sesi ujian."})
+		writeError(w, http.StatusInternalServerError, ErrCodeInternal, "Gagal membuat sesi ujian.")
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, summary)
+	writeSuccess(w, http.StatusCreated, "Sesi ujian berhasil dimulai.", summary)
 }
 
 func (s *apiServer) handleListSessions(w http.ResponseWriter, r *http.Request) {
@@ -312,25 +394,25 @@ func (s *apiServer) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	items, err := s.store.ListUserSessions(r.Context(), user.ID, limit)
 	if err != nil {
 		s.logger.Error("list sessions failed", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Gagal memuat riwayat sesi."})
+		writeError(w, http.StatusInternalServerError, ErrCodeInternal, "Gagal memuat riwayat sesi.")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"sessions": items})
+	writeSuccess(w, http.StatusOK, "Riwayat sesi berhasil dimuat.", map[string]any{"sessions": items})
 }
 
 func (s *apiServer) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFromContext(r.Context())
 	detail, err := s.store.GetSessionDetail(r.Context(), r.PathValue("id"), user.ID)
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrForbidden) {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Sesi ujian tidak ditemukan."})
+		writeError(w, http.StatusNotFound, ErrCodeNotFound, "Sesi ujian tidak ditemukan.")
 		return
 	}
 	if err != nil {
 		s.logger.Error("get session detail failed", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Gagal memuat sesi ujian."})
+		writeError(w, http.StatusInternalServerError, ErrCodeInternal, "Gagal memuat sesi ujian.")
 		return
 	}
-	writeJSON(w, http.StatusOK, detail)
+	writeSuccess(w, http.StatusOK, "Sesi ujian berhasil dimuat.", detail)
 }
 
 func (s *apiServer) handleSaveAnswer(w http.ResponseWriter, r *http.Request) {
@@ -341,7 +423,7 @@ func (s *apiServer) handleSaveAnswer(w http.ResponseWriter, r *http.Request) {
 		IsFlagged   bool    `json:"is_flagged"`
 	}
 	if err := readJSON(w, r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Format jawaban tidak valid."})
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Format jawaban tidak valid.")
 		return
 	}
 
@@ -350,7 +432,7 @@ func (s *apiServer) handleSaveAnswer(w http.ResponseWriter, r *http.Request) {
 		k := strings.ToUpper(strings.TrimSpace(*req.SelectedKey))
 		if k != "" {
 			if !domain.IsValidOptionKey(k) {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Pilihan jawaban harus A–E."})
+				writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Pilihan jawaban harus A–E.")
 				return
 			}
 			keyPtr = &k
@@ -360,26 +442,25 @@ func (s *apiServer) handleSaveAnswer(w http.ResponseWriter, r *http.Request) {
 	err := s.store.SaveAnswer(r.Context(), r.PathValue("id"), user.ID, r.PathValue("questionId"), keyPtr, req.IsFlagged)
 	switch {
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrForbidden):
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Sesi atau soal tidak ditemukan."})
+		writeError(w, http.StatusNotFound, ErrCodeNotFound, "Sesi atau soal tidak ditemukan.")
 	case errors.Is(err, store.ErrExpired):
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "Waktu ujian sudah habis."})
+		writeError(w, http.StatusConflict, ErrCodeConflict, "Waktu ujian sudah habis.")
 	case errors.Is(err, store.ErrNotActive):
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "Sesi ujian sudah selesai."})
+		writeError(w, http.StatusConflict, ErrCodeConflict, "Sesi ujian sudah selesai.")
 	case errors.Is(err, store.ErrInvalidInput):
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Pilihan jawaban tidak valid."})
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Pilihan jawaban tidak valid.")
 	case err != nil:
 		s.logger.Error("save answer failed", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Gagal menyimpan jawaban."})
+		writeError(w, http.StatusInternalServerError, ErrCodeInternal, "Gagal menyimpan jawaban.")
 	default:
-		writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
+		writeSuccess(w, http.StatusOK, "Jawaban berhasil disimpan.", map[string]string{"status": "saved"})
 	}
 }
 
 func (s *apiServer) handleSubmitSession(w http.ResponseWriter, r *http.Request) {
 	if !s.submitLimiter.allow("submit:" + clientIP(r)) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": "Terlalu banyak permintaan submit. Coba lagi sebentar.",
-		})
+		markTrafficRateLimited(r)
+		writeError(w, http.StatusTooManyRequests, ErrCodeTooManyRequests, "Terlalu banyak permintaan submit. Coba lagi sebentar.")
 		return
 	}
 
@@ -387,12 +468,12 @@ func (s *apiServer) handleSubmitSession(w http.ResponseWriter, r *http.Request) 
 	summary, err := s.store.SubmitSession(r.Context(), r.PathValue("id"), user.ID)
 	switch {
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrForbidden):
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Sesi ujian tidak ditemukan."})
+		writeError(w, http.StatusNotFound, ErrCodeNotFound, "Sesi ujian tidak ditemukan.")
 	case err != nil:
 		s.logger.Error("submit session failed", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Gagal menyelesaikan ujian."})
+		writeError(w, http.StatusInternalServerError, ErrCodeInternal, "Gagal menyelesaikan ujian.")
 	default:
-		writeJSON(w, http.StatusOK, summary)
+		writeSuccess(w, http.StatusOK, "Ujian berhasil diselesaikan.", summary)
 	}
 }
 
@@ -411,10 +492,188 @@ func (s *apiServer) handleLeaderboard(w http.ResponseWriter, r *http.Request) {
 	data, err := s.store.GetLeaderboard(r.Context(), mode, limit, currentUserID)
 	if err != nil {
 		s.logger.Error("get leaderboard failed", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Gagal memuat papan peringkat."})
+		writeError(w, http.StatusInternalServerError, ErrCodeInternal, "Gagal memuat papan peringkat.")
 		return
 	}
-	writeJSON(w, http.StatusOK, data)
+	writeSuccess(w, http.StatusOK, "Papan peringkat berhasil dimuat.", data)
+}
+
+func (s *apiServer) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
+	rangeKey := store.NormalizeTrafficRange(r.URL.Query().Get("range"))
+	overview, err := s.store.GetAdminOverview(r.Context(), rangeKey)
+	if err != nil {
+		s.logger.Error("get admin overview failed", "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternal, "Gagal memuat ringkasan admin.")
+		return
+	}
+	writeSuccess(w, http.StatusOK, "Ringkasan admin berhasil dimuat.", overview)
+}
+
+func (s *apiServer) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
+	users, err := s.store.ListAdminUsers(r.Context())
+	if err != nil {
+		s.logger.Error("list admin users failed", "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternal, "Gagal memuat daftar pengguna.")
+		return
+	}
+	writeSuccess(w, http.StatusOK, "Daftar pengguna berhasil dimuat.", map[string]any{"users": users})
+}
+
+func (s *apiServer) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name     string `json:"name"`
+		Email    string `json:"email"`
+		Role     string `json:"role"`
+		Password string `json:"password"`
+	}
+	if err := readJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Format data pengguna tidak valid.")
+		return
+	}
+
+	name := strings.TrimSpace(req.Name)
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	role := strings.ToLower(strings.TrimSpace(req.Role))
+	if len(name) < 2 || len(name) > 100 {
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Nama harus terdiri dari 2–100 karakter.")
+		return
+	}
+	if _, err := mail.ParseAddress(email); err != nil || len(email) > 191 {
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Format email tidak valid.")
+		return
+	}
+	if !auth.IsValidRole(role) {
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Role tidak valid. Pilih superadmin, admin, atau user.")
+		return
+	}
+	if len(req.Password) < 8 || len(req.Password) > 72 {
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Kata sandi harus terdiri dari 8–72 karakter.")
+		return
+	}
+
+	hash, err := auth.HashPassword(req.Password)
+	if err != nil {
+		s.logger.Error("admin create user hash failed", "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternal, "Gagal memproses kata sandi.")
+		return
+	}
+
+	created, err := s.store.CreateAdminUser(r.Context(), store.AdminCreateUserParams{
+		Name:         name,
+		Email:        email,
+		Role:         role,
+		PasswordHash: hash,
+	})
+	if errors.Is(err, store.ErrDuplicate) {
+		writeError(w, http.StatusConflict, ErrCodeConflict, "Email sudah terdaftar.")
+		return
+	}
+	if err != nil {
+		s.logger.Error("admin create user failed", "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternal, "Gagal menambahkan pengguna.")
+		return
+	}
+	writeSuccess(w, http.StatusCreated, "Pengguna berhasil ditambahkan.", map[string]any{"user": created})
+}
+
+func (s *apiServer) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
+	actor, _ := auth.UserFromContext(r.Context())
+	targetID := strings.TrimSpace(r.PathValue("id"))
+	if targetID == "" {
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "ID pengguna tidak valid.")
+		return
+	}
+
+	var req struct {
+		Name     string `json:"name"`
+		Email    string `json:"email"`
+		Role     string `json:"role"`
+		Password string `json:"password"`
+	}
+	if err := readJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Format data pengguna tidak valid.")
+		return
+	}
+
+	name := strings.TrimSpace(req.Name)
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	role := strings.ToLower(strings.TrimSpace(req.Role))
+	if len(name) < 2 || len(name) > 100 {
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Nama harus terdiri dari 2–100 karakter.")
+		return
+	}
+	if _, err := mail.ParseAddress(email); err != nil || len(email) > 191 {
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Format email tidak valid.")
+		return
+	}
+	if !auth.IsValidRole(role) {
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Role tidak valid. Pilih superadmin, admin, atau user.")
+		return
+	}
+	if actor.ID == targetID && role != actor.Role {
+		writeError(w, http.StatusConflict, ErrCodeConflict, "Tidak dapat mengubah role akun sendiri.")
+		return
+	}
+
+	var hash string
+	if req.Password != "" {
+		if len(req.Password) < 8 || len(req.Password) > 72 {
+			writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Kata sandi baru harus terdiri dari 8–72 karakter.")
+			return
+		}
+		var err error
+		hash, err = auth.HashPassword(req.Password)
+		if err != nil {
+			s.logger.Error("admin update user hash failed", "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternal, "Gagal memproses kata sandi baru.")
+			return
+		}
+	}
+
+	updated, err := s.store.UpdateAdminUser(r.Context(), store.AdminUpdateUserParams{
+		ID:           targetID,
+		Name:         name,
+		Email:        email,
+		Role:         role,
+		PasswordHash: hash,
+	})
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, ErrCodeNotFound, "Pengguna tidak ditemukan.")
+	case errors.Is(err, store.ErrDuplicate):
+		writeError(w, http.StatusConflict, ErrCodeConflict, "Email sudah digunakan pengguna lain.")
+	case errors.Is(err, store.ErrInvalidInput):
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Data pengguna tidak valid.")
+	case err != nil:
+		s.logger.Error("admin update user failed", "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternal, "Gagal memperbarui pengguna.")
+	default:
+		writeSuccess(w, http.StatusOK, "Data pengguna berhasil diperbarui.", map[string]any{"user": updated})
+	}
+}
+
+func (s *apiServer) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
+	actor, _ := auth.UserFromContext(r.Context())
+	targetID := strings.TrimSpace(r.PathValue("id"))
+	if targetID == "" {
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "ID pengguna tidak valid.")
+		return
+	}
+	if actor.ID == targetID {
+		writeError(w, http.StatusConflict, ErrCodeConflict, "Tidak dapat menghapus akun sendiri.")
+		return
+	}
+
+	err := s.store.DeleteAdminUser(r.Context(), targetID)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, ErrCodeNotFound, "Pengguna tidak ditemukan.")
+	case err != nil:
+		s.logger.Error("admin delete user failed", "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternal, "Gagal menghapus pengguna.")
+	default:
+		writeSuccess(w, http.StatusOK, "Pengguna berhasil dihapus.", map[string]string{"id": targetID})
+	}
 }
 
 func parseLimitParam(raw string, fallback, maxVal int) int {

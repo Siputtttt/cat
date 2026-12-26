@@ -3,14 +3,17 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
 
 	"github.com/Siputtttt/cat/backend/internal/auth"
+	"github.com/Siputtttt/cat/backend/internal/config"
 	"github.com/Siputtttt/cat/backend/internal/domain"
 )
 
@@ -31,7 +34,7 @@ func (s *MySQLStore) Ping(ctx context.Context) error {
 
 func (s *MySQLStore) CountQuestions(ctx context.Context) (int, error) {
 	var total int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM questions`).Scan(&total)
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM questions WHERE deleted_at IS NULL`).Scan(&total)
 	return total, err
 }
 
@@ -114,37 +117,35 @@ func (s *MySQLStore) SeedQuestions(ctx context.Context, questions []domain.Quest
 		if diff == "" {
 			diff = "medium"
 		}
+		var userID sql.NullString
+		if q.UserID != nil && strings.TrimSpace(*q.UserID) != "" {
+			userID = sql.NullString{String: strings.TrimSpace(*q.UserID), Valid: true}
+		}
 		var img sql.NullString
 		if q.ImageURL != nil && strings.TrimSpace(*q.ImageURL) != "" {
 			img = sql.NullString{String: strings.TrimSpace(*q.ImageURL), Valid: true}
 		}
 
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO questions (id, category, topic, difficulty, prompt, image_url, explanation)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
+		optsJSON, err := marshalSortedOptions(q.Options)
+		if err != nil {
+			return err
+		}
+
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO questions (id, user_id, category, topic, difficulty, prompt, image_url, options, explanation, is_active)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON DUPLICATE KEY UPDATE
+				user_id = COALESCE(VALUES(user_id), user_id),
 				category = VALUES(category),
 				topic = VALUES(topic),
 				difficulty = VALUES(difficulty),
 				prompt = VALUES(prompt),
 				image_url = VALUES(image_url),
+				options = VALUES(options),
 				explanation = VALUES(explanation)
-		`, q.ID, q.Category, q.Topic, diff, q.Prompt, img, q.Explanation)
+		`, q.ID, userID, q.Category, q.Topic, diff, q.Prompt, img, optsJSON, q.Explanation, domain.QuestionStatusActive)
 		if err != nil {
 			return err
-		}
-
-		for _, opt := range q.Options {
-			_, err := tx.ExecContext(ctx, `
-				INSERT INTO question_options (question_id, option_key, option_text, score)
-				VALUES (?, ?, ?, ?)
-				ON DUPLICATE KEY UPDATE
-					option_text = VALUES(option_text),
-					score = VALUES(score)
-			`, q.ID, opt.Key, opt.Text, opt.Score)
-			if err != nil {
-				return err
-			}
 		}
 	}
 
@@ -156,11 +157,11 @@ func (s *MySQLStore) CreateUser(ctx context.Context, name, email, passwordHash s
 	if err != nil {
 		return auth.User{}, err
 	}
-	now := time.Now().UTC()
+	now := config.Now()
 	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO users (id, name, email, password_hash, created_at)
-		VALUES (?, ?, ?, ?, ?)
-	`, id, name, email, passwordHash, now)
+		INSERT INTO users (id, name, email, role_id, password_hash, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, id, name, email, auth.RoleIDUser, passwordHash, now)
 	if err != nil {
 		var mysqlErr *mysql.MySQLError
 		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
@@ -168,15 +169,50 @@ func (s *MySQLStore) CreateUser(ctx context.Context, name, email, passwordHash s
 		}
 		return auth.User{}, err
 	}
-	return auth.User{ID: id, Name: name, Email: email, CreatedAt: now}, nil
+	return auth.User{ID: id, Name: name, Email: email, RoleID: auth.RoleIDUser, Role: auth.RoleUser, CreatedAt: now}, nil
+}
+
+// EnsurePrivilegedUser creates a superadmin/admin account if missing, or updates its role_id if needed.
+func (s *MySQLStore) EnsurePrivilegedUser(ctx context.Context, name, email, passwordHash, role string) error {
+	if !auth.IsAdminRole(role) {
+		return ErrInvalidInput
+	}
+	roleID, ok := auth.RoleIDByCode(role)
+	if !ok {
+		return ErrInvalidInput
+	}
+	existing, err := s.GetUserByEmail(ctx, email)
+	if err == nil {
+		if existing.RoleID == roleID {
+			return nil
+		}
+		_, err = s.db.ExecContext(ctx, `UPDATE users SET role_id = ? WHERE id = ?`, roleID, existing.ID)
+		return err
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return err
+	}
+
+	id, err := auth.NewID()
+	if err != nil {
+		return err
+	}
+	now := config.Now()
+	_, err = s.db.ExecContext(ctx, `
+		INSERT INTO users (id, name, email, role_id, password_hash, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, id, name, email, roleID, passwordHash, now)
+	return err
 }
 
 func (s *MySQLStore) GetUserByEmail(ctx context.Context, email string) (UserRow, error) {
 	var u UserRow
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, name, email, password_hash, created_at
-		FROM users WHERE email = ?
-	`, email).Scan(&u.ID, &u.Name, &u.Email, &u.PasswordHash, &u.CreatedAt)
+		SELECT u.id, u.name, u.email, u.role_id, r.code, u.password_hash, u.created_at
+		FROM users u
+		JOIN roles r ON r.id = u.role_id
+		WHERE u.email = ?
+	`, email).Scan(&u.ID, &u.Name, &u.Email, &u.RoleID, &u.Role, &u.PasswordHash, &u.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return UserRow{}, ErrNotFound
 	}
@@ -187,18 +223,19 @@ func (s *MySQLStore) CreateAuthSession(ctx context.Context, tokenHash, userID st
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO auth_sessions (token_hash, user_id, expires_at)
 		VALUES (?, ?, ?)
-	`, tokenHash, userID, expiresAt.UTC())
+	`, tokenHash, userID, expiresAt.In(config.JakartaLocation()))
 	return err
 }
 
 func (s *MySQLStore) GetUserBySessionTokenHash(ctx context.Context, tokenHash string) (auth.User, error) {
 	var u auth.User
 	err := s.db.QueryRowContext(ctx, `
-		SELECT u.id, u.name, u.email, u.created_at
+		SELECT u.id, u.name, u.email, u.role_id, r.code, u.created_at
 		FROM auth_sessions s
 		JOIN users u ON u.id = s.user_id
-		WHERE s.token_hash = ? AND s.expires_at > UTC_TIMESTAMP(3)
-	`, tokenHash).Scan(&u.ID, &u.Name, &u.Email, &u.CreatedAt)
+		JOIN roles r ON r.id = u.role_id
+		WHERE s.token_hash = ? AND s.expires_at > NOW(3)
+	`, tokenHash).Scan(&u.ID, &u.Name, &u.Email, &u.RoleID, &u.Role, &u.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return auth.User{}, ErrNotFound
 	}
@@ -208,6 +245,168 @@ func (s *MySQLStore) GetUserBySessionTokenHash(ctx context.Context, tokenHash st
 func (s *MySQLStore) DeleteAuthSession(ctx context.Context, tokenHash string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE token_hash = ?`, tokenHash)
 	return err
+}
+
+func (s *MySQLStore) ListAdminUsers(ctx context.Context) ([]AdminUserEntry, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT
+			u.id,
+			u.name,
+			u.email,
+			u.role_id,
+			r.code,
+			(SELECT COUNT(*) FROM exam_sessions es WHERE es.user_id = u.id) AS total_sessions,
+			u.created_at,
+			(SELECT MAX(tl.created_at) FROM traffic_logs tl WHERE tl.user_id = u.id) AS last_active_at
+		FROM users u
+		JOIN roles r ON r.id = u.role_id
+		ORDER BY u.created_at DESC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	items := make([]AdminUserEntry, 0)
+	for rows.Next() {
+		var u AdminUserEntry
+		var lastActive sql.NullTime
+		if err := rows.Scan(
+			&u.ID,
+			&u.Name,
+			&u.Email,
+			&u.RoleID,
+			&u.Role,
+			&u.TotalSessions,
+			&u.CreatedAt,
+			&lastActive,
+		); err != nil {
+			return nil, err
+		}
+		if lastActive.Valid {
+			t := lastActive.Time
+			u.LastActiveAt = &t
+		}
+		items = append(items, u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+func (s *MySQLStore) CreateAdminUser(ctx context.Context, params AdminCreateUserParams) (AdminUserEntry, error) {
+	roleID, ok := auth.RoleIDByCode(params.Role)
+	if !ok {
+		return AdminUserEntry{}, ErrInvalidInput
+	}
+	id, err := auth.NewID()
+	if err != nil {
+		return AdminUserEntry{}, err
+	}
+	now := config.Now()
+	_, err = s.db.ExecContext(ctx, `
+		INSERT INTO users (id, name, email, role_id, password_hash, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, id, params.Name, params.Email, roleID, params.PasswordHash, now)
+	if err != nil {
+		var mysqlErr *mysql.MySQLError
+		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
+			return AdminUserEntry{}, ErrDuplicate
+		}
+		return AdminUserEntry{}, err
+	}
+	return AdminUserEntry{
+		ID:            id,
+		Name:          params.Name,
+		Email:         params.Email,
+		RoleID:        roleID,
+		Role:          params.Role,
+		TotalSessions: 0,
+		CreatedAt:     now,
+	}, nil
+}
+
+func (s *MySQLStore) UpdateAdminUser(ctx context.Context, params AdminUpdateUserParams) (AdminUserEntry, error) {
+	roleID, ok := auth.RoleIDByCode(params.Role)
+	if !ok {
+		return AdminUserEntry{}, ErrInvalidInput
+	}
+
+	var res sql.Result
+	var err error
+	if params.PasswordHash != "" {
+		res, err = s.db.ExecContext(ctx, `
+			UPDATE users
+			SET name = ?, email = ?, role_id = ?, password_hash = ?
+			WHERE id = ?
+		`, params.Name, params.Email, roleID, params.PasswordHash, params.ID)
+	} else {
+		res, err = s.db.ExecContext(ctx, `
+			UPDATE users
+			SET name = ?, email = ?, role_id = ?
+			WHERE id = ?
+		`, params.Name, params.Email, roleID, params.ID)
+	}
+	if err != nil {
+		var mysqlErr *mysql.MySQLError
+		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
+			return AdminUserEntry{}, ErrDuplicate
+		}
+		return AdminUserEntry{}, err
+	}
+	if affected, _ := res.RowsAffected(); affected == 0 {
+		var exists int
+		if qErr := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE id = ?`, params.ID).Scan(&exists); qErr != nil {
+			return AdminUserEntry{}, qErr
+		}
+		if exists == 0 {
+			return AdminUserEntry{}, ErrNotFound
+		}
+	}
+
+	var u AdminUserEntry
+	var lastActive sql.NullTime
+	err = s.db.QueryRowContext(ctx, `
+		SELECT
+			u.id,
+			u.name,
+			u.email,
+			u.role_id,
+			r.code,
+			(SELECT COUNT(*) FROM exam_sessions es WHERE es.user_id = u.id) AS total_sessions,
+			u.created_at,
+			(SELECT MAX(tl.created_at) FROM traffic_logs tl WHERE tl.user_id = u.id) AS last_active_at
+		FROM users u
+		JOIN roles r ON r.id = u.role_id
+		WHERE u.id = ?
+	`, params.ID).Scan(&u.ID, &u.Name, &u.Email, &u.RoleID, &u.Role, &u.TotalSessions, &u.CreatedAt, &lastActive)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AdminUserEntry{}, ErrNotFound
+	}
+	if err != nil {
+		return AdminUserEntry{}, err
+	}
+	if lastActive.Valid {
+		t := lastActive.Time
+		u.LastActiveAt = &t
+	}
+	return u, nil
+}
+
+func (s *MySQLStore) DeleteAdminUser(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *MySQLStore) CreateExamSession(ctx context.Context, params CreateSessionParams) (SessionSummary, error) {
@@ -295,7 +494,7 @@ func (s *MySQLStore) CreateExamSession(ctx context.Context, params CreateSession
 	if err != nil {
 		return SessionSummary{}, err
 	}
-	now := time.Now().UTC()
+	now := config.Now()
 	expiresAt := now.Add(time.Duration(durationMinutes) * time.Minute)
 
 	_, err = tx.ExecContext(ctx, `
@@ -347,7 +546,7 @@ func (s *MySQLStore) CreateExamSession(ctx context.Context, params CreateSession
 func pickRandomQuestions(ctx context.Context, tx *sql.Tx, category string, limit int) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id FROM questions
-		WHERE category = ?
+		WHERE category = ? AND is_active = 1 AND deleted_at IS NULL
 		ORDER BY RAND()
 		LIMIT ?
 	`, category, limit)
@@ -427,7 +626,7 @@ func (s *MySQLStore) GetSessionDetail(ctx context.Context, sessionID, userID str
 		return SessionDetail{}, ErrForbidden
 	}
 
-	now := time.Now().UTC()
+	now := config.Now()
 	if summary.Status == domain.StatusActive && now.After(summary.ExpiresAt) {
 		summary, err = s.SubmitSession(ctx, sessionID, userID)
 		if err != nil {
@@ -437,7 +636,7 @@ func (s *MySQLStore) GetSessionDetail(ctx context.Context, sessionID, userID str
 
 	isFinished := summary.Status == domain.StatusFinished
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT esq.position, q.id, q.category, q.topic, q.prompt, q.image_url, q.explanation,
+		SELECT esq.position, q.id, q.category, q.topic, q.prompt, q.image_url, q.options, q.explanation,
 		       esq.selected_key, esq.is_flagged
 		FROM exam_session_questions esq
 		JOIN questions q ON q.id = esq.question_id
@@ -450,13 +649,13 @@ func (s *MySQLStore) GetSessionDetail(ctx context.Context, sessionID, userID str
 	defer rows.Close()
 
 	questions := make([]SessionQuestionDTO, 0, summary.TotalQuestions)
-	explanations := make(map[string]string, summary.TotalQuestions)
 	for rows.Next() {
 		var q SessionQuestionDTO
 		var img, sel sql.NullString
+		var rawOpts []byte
 		var explanation string
 		var flagged int
-		if err := rows.Scan(&q.Position, &q.ID, &q.Category, &q.Topic, &q.Prompt, &img, &explanation, &sel, &flagged); err != nil {
+		if err := rows.Scan(&q.Position, &q.ID, &q.Category, &q.Topic, &q.Prompt, &img, &rawOpts, &explanation, &sel, &flagged); err != nil {
 			return SessionDetail{}, err
 		}
 		if img.Valid {
@@ -468,73 +667,48 @@ func (s *MySQLStore) GetSessionDetail(ctx context.Context, sessionID, userID str
 			q.SelectedKey = &v
 		}
 		q.IsFlagged = flagged == 1
+
+		parsedOpts, err := unmarshalSortedOptions(rawOpts)
+		if err != nil {
+			return SessionDetail{}, err
+		}
+
+		// Strip score completely while session is active to prevent leaking answer keys.
+		q.Options = make([]QuestionOptionDTO, 0, len(parsedOpts))
+		var bestKey string
+		var bestScore int
+		scoreLookup := make(map[string]int, len(parsedOpts))
+		for i, o := range parsedOpts {
+			dto := QuestionOptionDTO{Key: o.Key, Text: o.Text}
+			if isFinished {
+				sVal := o.Score
+				dto.Score = &sVal
+				if i == 0 || o.Score > bestScore {
+					bestKey = o.Key
+					bestScore = o.Score
+				}
+				scoreLookup[o.Key] = o.Score
+			}
+			q.Options = append(q.Options, dto)
+		}
+
 		if isFinished {
-			explanations[q.ID] = explanation
+			exp := explanation
+			q.Explanation = &exp
+			if bestKey != "" {
+				k := bestKey
+				q.CorrectKey = &k
+			}
+			earned := 0
+			if q.SelectedKey != nil {
+				earned = scoreLookup[*q.SelectedKey]
+			}
+			q.EarnedScore = &earned
 		}
 		questions = append(questions, q)
 	}
 	if err := rows.Err(); err != nil {
 		return SessionDetail{}, err
-	}
-
-	// Load options cleanly (strip score completely while session is active!).
-	optRows, err := s.db.QueryContext(ctx, `
-		SELECT qo.question_id, qo.option_key, qo.option_text, qo.score
-		FROM exam_session_questions esq
-		JOIN question_options qo ON qo.question_id = esq.question_id
-		WHERE esq.session_id = ?
-		ORDER BY esq.position ASC, qo.option_key ASC
-	`, sessionID)
-	if err != nil {
-		return SessionDetail{}, err
-	}
-	defer optRows.Close()
-
-	optMap := make(map[string][]QuestionOptionDTO, len(questions))
-	bestKey := make(map[string]string, len(questions))
-	bestScore := make(map[string]int, len(questions))
-	scoreLookup := make(map[string]map[string]int, len(questions))
-	for optRows.Next() {
-		var qid, key, text string
-		var score int
-		if err := optRows.Scan(&qid, &key, &text, &score); err != nil {
-			return SessionDetail{}, err
-		}
-		opt := QuestionOptionDTO{Key: key, Text: text}
-		if isFinished {
-			sVal := score
-			opt.Score = &sVal
-			if _, ok := bestKey[qid]; !ok || score > bestScore[qid] {
-				bestKey[qid] = key
-				bestScore[qid] = score
-			}
-			if scoreLookup[qid] == nil {
-				scoreLookup[qid] = make(map[string]int, 5)
-			}
-			scoreLookup[qid][key] = score
-		}
-		optMap[qid] = append(optMap[qid], opt)
-	}
-	if err := optRows.Err(); err != nil {
-		return SessionDetail{}, err
-	}
-
-	for i := range questions {
-		qid := questions[i].ID
-		questions[i].Options = optMap[qid]
-		if isFinished {
-			exp := explanations[qid]
-			questions[i].Explanation = &exp
-			if bk, ok := bestKey[qid]; ok {
-				k := bk
-				questions[i].CorrectKey = &k
-			}
-			earned := 0
-			if questions[i].SelectedKey != nil {
-				earned = scoreLookup[qid][*questions[i].SelectedKey]
-			}
-			questions[i].EarnedScore = &earned
-		}
 	}
 
 	remaining := 0
@@ -572,7 +746,7 @@ func (s *MySQLStore) SaveAnswer(ctx context.Context, sessionID, userID, question
 	if status != domain.StatusActive {
 		return ErrNotActive
 	}
-	if time.Now().UTC().After(expiresAt.Add(domain.SubmitGraceWindow)) {
+	if config.Now().After(expiresAt.Add(domain.SubmitGraceWindow)) {
 		_, _ = s.SubmitSession(ctx, sessionID, userID)
 		return ErrExpired
 	}
@@ -581,7 +755,7 @@ func (s *MySQLStore) SaveAnswer(ctx context.Context, sessionID, userID, question
 	var answeredAt sql.NullTime
 	if selectedKey != nil && *selectedKey != "" {
 		keyVal = sql.NullString{String: *selectedKey, Valid: true}
-		answeredAt = sql.NullTime{Time: time.Now().UTC(), Valid: true}
+		answeredAt = sql.NullTime{Time: config.Now(), Valid: true}
 	}
 	flagVal := 0
 	if isFlagged {
@@ -640,12 +814,9 @@ func (s *MySQLStore) SubmitSession(ctx context.Context, sessionID, userID string
 
 	if status == domain.StatusActive {
 		rows, err := tx.QueryContext(ctx, `
-			SELECT q.category, COALESCE(qo.score, 0)
+			SELECT q.category, q.options, esq.selected_key
 			FROM exam_session_questions esq
 			JOIN questions q ON q.id = esq.question_id
-			LEFT JOIN question_options qo
-			  ON qo.question_id = esq.question_id
-			 AND qo.option_key = esq.selected_key
 			WHERE esq.session_id = ?
 		`, sessionID)
 		if err != nil {
@@ -654,19 +825,38 @@ func (s *MySQLStore) SubmitSession(ctx context.Context, sessionID, userID string
 
 		items := make([]domain.AnsweredItem, 0)
 		for rows.Next() {
-			var it domain.AnsweredItem
-			if err := rows.Scan(&it.Category, &it.SelectedScore); err != nil {
+			var category string
+			var rawOpts []byte
+			var sel sql.NullString
+			if err := rows.Scan(&category, &rawOpts, &sel); err != nil {
 				_ = rows.Close()
 				return SessionSummary{}, err
 			}
-			items = append(items, it)
+			selectedScore := 0
+			if sel.Valid {
+				opts, err := unmarshalSortedOptions(rawOpts)
+				if err != nil {
+					_ = rows.Close()
+					return SessionSummary{}, err
+				}
+				for _, opt := range opts {
+					if opt.Key == sel.String {
+						selectedScore = opt.Score
+						break
+					}
+				}
+			}
+			items = append(items, domain.AnsweredItem{
+				Category:      category,
+				SelectedScore: selectedScore,
+			})
 		}
 		if err := rows.Close(); err != nil {
 			return SessionSummary{}, err
 		}
 
 		breakdown := domain.ComputeScore(items, pg, mode == domain.ModeTryoutSKD)
-		finishedAt := time.Now().UTC()
+		finishedAt := config.Now()
 		if finishedAt.After(expiresAt) {
 			finishedAt = expiresAt
 		}
@@ -841,4 +1031,30 @@ func scanSessionSummary(rows *sql.Rows) (SessionSummary, error) {
 	}
 	item.Passed = passedInt == 1
 	return item, nil
+}
+
+func marshalSortedOptions(opts []domain.OptionInput) (string, error) {
+	sorted := append([]domain.OptionInput(nil), opts...)
+	sort.Slice(sorted, func(i, j int) bool {
+		return sorted[i].Key < sorted[j].Key
+	})
+	raw, err := json.Marshal(sorted)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func unmarshalSortedOptions(raw []byte) ([]AdminQuestionOption, error) {
+	if len(raw) == 0 {
+		return make([]AdminQuestionOption, 0), nil
+	}
+	var opts []AdminQuestionOption
+	if err := json.Unmarshal(raw, &opts); err != nil {
+		return nil, err
+	}
+	sort.Slice(opts, func(i, j int) bool {
+		return opts[i].Key < opts[j].Key
+	})
+	return opts, nil
 }
