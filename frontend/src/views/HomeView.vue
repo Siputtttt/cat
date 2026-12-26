@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { getHealth, getSKDConfig, type SKDConfig } from '../lib/api'
+import { RouterLink } from 'vue-router'
+import { api, type SKDConfig } from '../lib/api'
+import { currentUser } from '../lib/auth'
 
 const FALLBACK_CONFIG: SKDConfig = {
+  code: 'umum',
   formation: 'Umum',
   duration_minutes: 100,
   total_questions: 110,
@@ -40,7 +43,7 @@ const skdConfig = ref<SKDConfig>(FALLBACK_CONFIG)
 
 onMounted(async () => {
   try {
-    const [health, config] = await Promise.all([getHealth(), getSKDConfig()])
+    const [health, config] = await Promise.all([api.health(), api.skdConfig()])
     apiState.value = health.status === 'ok' ? 'online' : 'offline'
     skdConfig.value = config
   } catch {
@@ -53,16 +56,23 @@ onMounted(async () => {
   <section class="hero">
     <span class="pill" :class="apiState">
       <span class="dot" aria-hidden="true"></span>
-      <span v-if="apiState === 'checking'">Mengecek koneksi server...</span>
-      <span v-else-if="apiState === 'online'">Server siap digunakan</span>
-      <span v-else>Mode pratinjau (backend belum aktif)</span>
+      <span v-if="apiState === 'checking'">Mengecek koneksi server & MySQL...</span>
+      <span v-else-if="apiState === 'online'">Server & MySQL aktif</span>
+      <span v-else>Mode pratinjau (server belum aktif)</span>
     </span>
 
-    <h1 class="title">Latihan CAT SKD CPNS yang tenang & fokus.</h1>
+    <h1 class="title">Latihan CAT SKD CPNS yang tenang, gratis & adu skor.</h1>
     <p class="subtitle">
-      Ruang belajar gratis untuk latihan TWK, TIU, dan TKP. Fondasi backend Go dan frontend Vue
-      sudah siap untuk dilanjutkan ke fitur bank soal, sesi tryout, dan pembahasan.
+      Ruang belajar minimalis untuk TWK, TIU, dan TKP. Kerjakan tryout dengan timer dari server,
+      pelajari pembahasan, dan bandingkan skor terbaikmu di papan peringkat.
     </p>
+
+    <div class="actions">
+      <RouterLink :to="currentUser ? '/dashboard' : '/register'" class="btn-primary">
+        {{ currentUser ? 'Mulai Latihan' : 'Daftar & Mulai Tryout' }}
+      </RouterLink>
+      <RouterLink to="/leaderboard" class="btn-secondary">Lihat Adu Skor</RouterLink>
+    </div>
 
     <div class="meta-row tabular-nums">
       <div class="meta-item">
@@ -83,7 +93,7 @@ onMounted(async () => {
   <section class="subtests" aria-labelledby="subtests-heading">
     <div class="section-header">
       <h2 id="subtests-heading">Struktur SKD (Formasi {{ skdConfig.formation }})</h2>
-      <p>Ambang batas dirancang fleksibel dan dapat dikonfigurasi dari server.</p>
+      <p>Ambang batas dan jumlah soal dikonfigurasi dari database MySQL.</p>
     </div>
 
     <div class="grid">
@@ -105,7 +115,7 @@ onMounted(async () => {
 
 <style scoped>
 .hero {
-  padding: 56px 0 40px;
+  padding: 52px 0 36px;
   max-width: 680px;
 }
 
@@ -148,8 +158,52 @@ onMounted(async () => {
 .subtitle {
   margin: 0;
   color: var(--text-muted);
-  font-size: 1.05rem;
+  font-size: 1.02rem;
   line-height: 1.65;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 24px;
+}
+
+.btn-primary,
+.btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: var(--radius-sm);
+  font-weight: 600;
+  font-size: 0.925rem;
+  text-decoration: none;
+  transition: opacity 150ms ease, background-color 150ms ease;
+}
+
+.btn-primary {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+[data-theme='dark'] .btn-primary {
+  color: #0b1120;
+}
+
+.btn-primary:hover {
+  opacity: 0.92;
+}
+
+.btn-secondary {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.btn-secondary:hover {
+  background: var(--surface-muted);
 }
 
 .meta-row {

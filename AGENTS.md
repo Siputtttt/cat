@@ -18,14 +18,15 @@ Free web app for practicing Indonesia's CPNS CAT SKD exam (TWK, TIU, TKP) for mu
 
 ## Tech Stack
 
-- Backend: Go 1.27 (`net/http` stdlib, zero extra dependencies for initial setup)
+- Backend: Go 1.27 (`net/http` stdlib, `go-sql-driver/mysql`, `golang.org/x/crypto/bcrypt`)
 - Frontend: Vue 3 + Vite 6 + TypeScript + Vue Router
-- Database: SQLite (planned; keep schema portable for PostgreSQL when scaling)
+- Database: MySQL 8 (`utf8mb4_unicode_ci`, parameterized queries, InnoDB transactions)
 
 ## Common Commands
 
-- Backend test & build: `cd backend && go test ./... && go build ./...`
-- Backend run: `cd backend && go run ./cmd/api`
+- Backend test & build: `cd backend && go test ./... && go vet ./... && go build ./...`
+- Backend run (auto-load `.env`, migrate & auto-seed sample questions): `cd backend && go run main.go`
+- Backend import extra questions: `cd backend && go run ./cmd/seed -file data/sample_questions.json`
 - Frontend dev: `cd frontend && npm run dev`
 - Frontend build: `cd frontend && npm run build`
 - Validate question bank JSON: `python3 .agents/skills/question-bank-import/scripts/validate_questions.py <path-to-json>`

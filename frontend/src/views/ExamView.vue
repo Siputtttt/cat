@@ -1,0 +1,806 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { api, ApiError, type SessionDetail, type SessionQuestion } from '../lib/api'
+
+const route = useRoute()
+const router = useRouter()
+const sessionId = String(route.params.id)
+
+const detail = ref<SessionDetail | null>(null)
+const loading = ref(true)
+const errorMsg = ref('')
+const currentIndex = ref(0)
+const remainingSeconds = ref(0)
+const saveStatus = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
+const submitting = ref(false)
+const showSubmitModal = ref(false)
+const showNavDrawer = ref(false)
+
+let timerId: number | undefined
+let deadlineMs = 0
+
+const currentQuestion = computed<SessionQuestion | null>(() => {
+  if (!detail.value) return null
+  return detail.value.questions[currentIndex.value] ?? null
+})
+
+const answeredCount = computed(() => {
+  if (!detail.value) return 0
+  return detail.value.questions.filter((q) => q.selected_key !== null).length
+})
+
+const flaggedCount = computed(() => {
+  if (!detail.value) return 0
+  return detail.value.questions.filter((q) => q.is_flagged).length
+})
+
+const formattedTime = computed(() => {
+  const total = Math.max(0, remainingSeconds.value)
+  const hrs = Math.floor(total / 3600)
+  const mins = Math.floor((total % 3600) / 60)
+  const secs = total % 60
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return hrs > 0 ? `${pad(hrs)}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`
+})
+
+const isLowTime = computed(() => remainingSeconds.value > 0 && remainingSeconds.value <= 300)
+
+async function loadSession() {
+  loading.value = true
+  errorMsg.value = ''
+  try {
+    const res = await api.getSession(sessionId)
+    if (res.session.status === 'finished') {
+      router.replace(`/review/${sessionId}`)
+      return
+    }
+    detail.value = res
+    remainingSeconds.value = res.remaining_seconds
+    deadlineMs = Date.now() + res.remaining_seconds * 1000
+    startTimer()
+  } catch (err) {
+    errorMsg.value = err instanceof ApiError ? err.message : 'Gagal memuat sesi ujian.'
+  } finally {
+    loading.value = false
+  }
+}
+
+function startTimer() {
+  stopTimer()
+  timerId = window.setInterval(() => {
+    const secs = Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000))
+    remainingSeconds.value = secs
+    if (secs <= 0) {
+      stopTimer()
+      submitExam(true)
+    }
+  }, 1000)
+}
+
+function stopTimer() {
+  if (timerId !== undefined) {
+    window.clearInterval(timerId)
+    timerId = undefined
+  }
+}
+
+async function persistAnswer(q: SessionQuestion) {
+  saveStatus.value = 'saving'
+  try {
+    await api.saveAnswer(sessionId, q.id, {
+      selected_key: q.selected_key,
+      is_flagged: q.is_flagged,
+    })
+    saveStatus.value = 'saved'
+  } catch (err) {
+    saveStatus.value = 'error'
+    if (err instanceof ApiError && err.status === 409) {
+      router.replace(`/review/${sessionId}`)
+    }
+  }
+}
+
+function selectOption(key: 'A' | 'B' | 'C' | 'D' | 'E') {
+  const q = currentQuestion.value
+  if (!q) return
+  q.selected_key = key
+  persistAnswer(q)
+}
+
+function toggleFlag() {
+  const q = currentQuestion.value
+  if (!q) return
+  q.is_flagged = !q.is_flagged
+  persistAnswer(q)
+}
+
+function goTo(index: number) {
+  if (!detail.value) return
+  if (index < 0 || index >= detail.value.questions.length) return
+  currentIndex.value = index
+  showNavDrawer.value = false
+}
+
+async function submitExam(isAuto = false) {
+  if (submitting.value) return
+  submitting.value = true
+  stopTimer()
+  try {
+    await api.submitSession(sessionId)
+    router.replace(`/review/${sessionId}`)
+  } catch (err) {
+    if (!isAuto) {
+      errorMsg.value = err instanceof ApiError ? err.message : 'Gagal menyelesaikan ujian.'
+      startTimer()
+    } else {
+      router.replace(`/review/${sessionId}`)
+    }
+  } finally {
+    submitting.value = false
+    showSubmitModal.value = false
+  }
+}
+
+function handleKeydown(ev: KeyboardEvent) {
+  if (showSubmitModal.value || !currentQuestion.value) return
+  const tag = (ev.target as HTMLElement | null)?.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+
+  const key = ev.key.toUpperCase()
+  if (['A', 'B', 'C', 'D', 'E'].includes(key)) {
+    ev.preventDefault()
+    selectOption(key as 'A' | 'B' | 'C' | 'D' | 'E')
+  } else if (ev.key === 'ArrowRight') {
+    ev.preventDefault()
+    goTo(currentIndex.value + 1)
+  } else if (ev.key === 'ArrowLeft') {
+    ev.preventDefault()
+    goTo(currentIndex.value - 1)
+  } else if (key === 'F') {
+    ev.preventDefault()
+    toggleFlag()
+  }
+}
+
+onMounted(() => {
+  loadSession()
+  window.addEventListener('keydown', handleKeydown)
+})
+
+onBeforeUnmount(() => {
+  stopTimer()
+  window.removeEventListener('keydown', handleKeydown)
+})
+</script>
+
+<template>
+  <div class="exam-shell">
+    <header class="exam-bar">
+      <div class="exam-bar-inner">
+        <div class="bar-left">
+          <span class="exam-title">{{ detail?.session.title ?? 'Memuat ujian...' }}</span>
+          <span class="save-label" :class="saveStatus">
+            <template v-if="saveStatus === 'saving'">Menyimpan...</template>
+            <template v-else-if="saveStatus === 'saved'">Tersimpan</template>
+            <template v-else-if="saveStatus === 'error'">Gagal simpan</template>
+          </span>
+        </div>
+
+        <div class="bar-right">
+          <span class="timer tabular-nums" :class="{ low: isLowTime }" aria-live="polite">
+            {{ formattedTime }}
+          </span>
+          <button
+            type="button"
+            class="drawer-toggle"
+            @click="showNavDrawer = !showNavDrawer"
+          >
+            Nomor ({{ answeredCount }}/{{ detail?.questions.length ?? 0 }})
+          </button>
+          <button
+            type="button"
+            class="finish-btn"
+            :disabled="!detail || submitting"
+            @click="showSubmitModal = true"
+          >
+            Selesai
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div v-if="loading" class="center-state">Menyiapkan soal ujian...</div>
+    <div v-else-if="errorMsg && !detail" class="center-state error">{{ errorMsg }}</div>
+
+    <div v-else-if="detail && currentQuestion" class="exam-layout">
+      <main class="question-pane">
+        <div v-if="errorMsg" class="inline-error" role="alert">{{ errorMsg }}</div>
+
+        <div class="q-meta">
+          <span class="q-num tabular-nums">
+            Soal {{ currentQuestion.position }} / {{ detail.questions.length }}
+          </span>
+          <span class="q-cat">{{ currentQuestion.category }} · {{ currentQuestion.topic }}</span>
+        </div>
+
+        <article class="q-card">
+          <p class="q-prompt">{{ currentQuestion.prompt }}</p>
+          <img
+            v-if="currentQuestion.image_url"
+            :src="currentQuestion.image_url"
+            alt="Ilustrasi soal"
+            class="q-image"
+          />
+
+          <div class="options" role="radiogroup" aria-label="Pilihan jawaban">
+            <button
+              v-for="opt in currentQuestion.options"
+              :key="opt.key"
+              type="button"
+              role="radio"
+              :aria-checked="currentQuestion.selected_key === opt.key"
+              class="option"
+              :class="{ selected: currentQuestion.selected_key === opt.key }"
+              @click="selectOption(opt.key)"
+            >
+              <span class="opt-key">{{ opt.key }}</span>
+              <span class="opt-text">{{ opt.text }}</span>
+            </button>
+          </div>
+        </article>
+
+        <div class="q-controls">
+          <button
+            type="button"
+            class="ctrl-btn"
+            :disabled="currentIndex === 0"
+            @click="goTo(currentIndex - 1)"
+          >
+            ← Sebelumnya
+          </button>
+
+          <button
+            type="button"
+            class="ctrl-btn flag-btn"
+            :class="{ active: currentQuestion.is_flagged }"
+            @click="toggleFlag"
+          >
+            {{ currentQuestion.is_flagged ? 'Ditandai Ragu' : 'Ragu-ragu' }}
+          </button>
+
+          <button
+            v-if="currentIndex < detail.questions.length - 1"
+            type="button"
+            class="ctrl-btn next-btn"
+            @click="goTo(currentIndex + 1)"
+          >
+            Berikutnya →
+          </button>
+          <button
+            v-else
+            type="button"
+            class="ctrl-btn next-btn"
+            @click="showSubmitModal = true"
+          >
+            Kumpulkan
+          </button>
+        </div>
+
+        <p class="shortcut-hint">
+          Pintasan keyboard: <strong>A–E</strong> pilih jawaban · <strong>← / →</strong> pindah
+          soal · <strong>F</strong> ragu-ragu
+        </p>
+      </main>
+
+      <aside class="nav-pane" :class="{ open: showNavDrawer }" aria-label="Daftar nomor soal">
+        <div class="nav-head">
+          <h2>Navigasi Soal</h2>
+          <button type="button" class="close-drawer" @click="showNavDrawer = false">Tutup</button>
+        </div>
+
+        <div class="nav-stats tabular-nums">
+          <span>Dijawab: <strong>{{ answeredCount }}</strong></span>
+          <span>Ragu: <strong>{{ flaggedCount }}</strong></span>
+        </div>
+
+        <div class="nav-grid">
+          <button
+            v-for="(q, idx) in detail.questions"
+            :key="q.id"
+            type="button"
+            class="num-btn tabular-nums"
+            :class="{
+              current: idx === currentIndex,
+              answered: q.selected_key !== null,
+              flagged: q.is_flagged,
+            }"
+            @click="goTo(idx)"
+          >
+            {{ q.position }}
+          </button>
+        </div>
+
+        <div class="legend">
+          <span><i class="swatch answered"></i> Dijawab</span>
+          <span><i class="swatch flagged"></i> Ragu</span>
+          <span><i class="swatch"></i> Kosong</span>
+        </div>
+      </aside>
+    </div>
+
+    <div v-if="showSubmitModal && detail" class="modal-backdrop" @click.self="showSubmitModal = false">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="submit-title">
+        <h2 id="submit-title">Selesaikan ujian sekarang?</h2>
+        <p class="tabular-nums">
+          Kamu sudah menjawab <strong>{{ answeredCount }}</strong> dari
+          <strong>{{ detail.questions.length }}</strong> soal
+          <span v-if="flaggedCount > 0"> ({{ flaggedCount }} ditandai ragu-ragu)</span>.
+          Setelah dikumpulkan, jawaban tidak dapat diubah lagi.
+        </p>
+        <div class="modal-actions">
+          <button type="button" class="ctrl-btn" @click="showSubmitModal = false">
+            Kembali ke Soal
+          </button>
+          <button type="button" class="finish-btn" :disabled="submitting" @click="submitExam(false)">
+            {{ submitting ? 'Menghitung skor...' : 'Ya, Kumpulkan' }}
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.exam-shell {
+  min-height: 100vh;
+  background: var(--bg);
+}
+
+.exam-bar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.exam-bar-inner {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 10px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.bar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.exam-title {
+  font-weight: 600;
+  font-size: 0.95rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.save-label {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.save-label.saved {
+  color: var(--status-answered);
+}
+
+.save-label.error {
+  color: var(--status-danger);
+}
+
+.bar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.timer {
+  font-size: 1rem;
+  font-weight: 700;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.timer.low {
+  color: var(--status-danger);
+  border-color: var(--status-danger);
+}
+
+.drawer-toggle {
+  display: none;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 0.825rem;
+  font-weight: 500;
+}
+
+.finish-btn {
+  min-height: 38px;
+  padding: 0 14px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: var(--status-danger);
+  color: #ffffff;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.center-state {
+  padding: 80px 20px;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.center-state.error {
+  color: var(--status-danger);
+}
+
+.exam-layout {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 28px 20px 64px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  gap: 24px;
+  align-items: start;
+}
+
+.question-pane {
+  max-width: 768px;
+  width: 100%;
+}
+
+.inline-error {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--status-danger);
+  color: var(--status-danger);
+  font-size: 0.875rem;
+}
+
+.q-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.q-num {
+  font-weight: 700;
+  font-size: 0.9rem;
+}
+
+.q-cat {
+  font-size: 0.8rem;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
+  color: var(--text-muted);
+}
+
+.q-card {
+  padding: 24px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.q-prompt {
+  margin: 0 0 20px;
+  font-size: 1.05rem;
+  line-height: 1.65;
+  white-space: pre-wrap;
+}
+
+.q-image {
+  max-width: 100%;
+  border-radius: var(--radius-sm);
+  margin-bottom: 20px;
+}
+
+.options {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.option {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  padding: 12px 14px;
+  text-align: left;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.option:hover {
+  background: var(--surface-muted);
+}
+
+.option.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.opt-key {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.825rem;
+  font-weight: 700;
+}
+
+.option.selected .opt-key {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+
+[data-theme='dark'] .option.selected .opt-key {
+  color: #0b1120;
+}
+
+.opt-text {
+  line-height: 1.5;
+  font-size: 0.95rem;
+  padding-top: 2px;
+}
+
+.q-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.ctrl-btn {
+  min-height: 42px;
+  padding: 0 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.ctrl-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.flag-btn.active {
+  border-color: var(--status-flagged);
+  color: var(--status-flagged);
+  background: color-mix(in srgb, var(--status-flagged) 10%, transparent);
+}
+
+.next-btn {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+
+[data-theme='dark'] .next-btn {
+  color: #0b1120;
+}
+
+.shortcut-hint {
+  margin: 14px 0 0;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.nav-pane {
+  position: sticky;
+  top: 76px;
+  padding: 18px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.nav-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.nav-head h2 {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.close-drawer {
+  display: none;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-weight: 600;
+  font-size: 0.85rem;
+}
+
+.nav-stats {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 14px;
+  font-size: 0.825rem;
+  color: var(--text-muted);
+}
+
+.nav-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 8px;
+}
+
+.num-btn {
+  min-height: 38px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.num-btn.answered {
+  border-color: var(--status-answered);
+  background: color-mix(in srgb, var(--status-answered) 16%, transparent);
+  color: var(--status-answered);
+}
+
+.num-btn.flagged {
+  border-color: var(--status-flagged);
+  background: color-mix(in srgb, var(--status-flagged) 18%, transparent);
+  color: var(--status-flagged);
+}
+
+.num-btn.current {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.swatch.answered {
+  border-color: var(--status-answered);
+  background: color-mix(in srgb, var(--status-answered) 25%, transparent);
+}
+
+.swatch.flagged {
+  border-color: var(--status-flagged);
+  background: color-mix(in srgb, var(--status-flagged) 25%, transparent);
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(15, 23, 42, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.modal {
+  width: 100%;
+  max-width: 420px;
+  padding: 24px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.modal h2 {
+  margin: 0 0 8px;
+  font-size: 1.15rem;
+}
+
+.modal p {
+  margin: 0 0 20px;
+  color: var(--text-muted);
+  font-size: 0.925rem;
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+@media (max-width: 900px) {
+  .drawer-toggle {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .exam-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .nav-pane {
+    display: none;
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    top: auto;
+    max-height: 70vh;
+    overflow-y: auto;
+    z-index: 40;
+  }
+
+  .nav-pane.open {
+    display: block;
+  }
+
+  .close-drawer {
+    display: inline-block;
+  }
+
+  .save-label,
+  .shortcut-hint {
+    display: none;
+  }
+}
+</style>

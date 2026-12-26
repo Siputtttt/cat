@@ -1,0 +1,13 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: tes-casn-backend
+    restart: unless-stopped
+    env_file:
+      - ./.env
+    ports:
+      - '${PORT:-8080}:8080'
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'

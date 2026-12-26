@@ -1,35 +1,57 @@
 # cat
 
-Aplikasi web gratis untuk latihan tes CPNS (CAT SKD: TWK, TIU, TKP) dengan kode yang simpel, aman, dan tampilan modern minimalis.
+Aplikasi web gratis untuk latihan tes CPNS (CAT SKD: TWK, TIU, TKP) multi-user dengan fitur **Adu Skor (Leaderboard)**, kode simpel & aman, dan tampilan modern minimalis.
 
 ## Tech Stack
 
-- **Backend:** Go (`net/http` stdlib)
-- **Frontend:** Vue 3 + Vite + TypeScript + Vue Router
-- **Database:** SQLite *(disiapkan untuk fase berikutnya, portable ke PostgreSQL)*
+- **Backend:** Go (`net/http` stdlib, `go-sql-driver/mysql`, `bcrypt`)
+- **Frontend:** Vue 3 + Vite 6 + TypeScript + Vue Router
+- **Database:** MySQL 8 (`utf8mb4_unicode_ci`)
 
-## Struktur Folder
+## Fitur MVP
 
-- `backend/` — API server, konfigurasi SKD, keamanan header/CORS, dan fondasi engine ujian.
-- `frontend/` — Antarmuka latihan soal, tryout CAT, dan pembahasan hasil.
-- `.agents/skills/` — Panduan/skill proyek untuk kualitas kode, keamanan, UI, domain CPNS, import soal, dan verifikasi.
-- `AGENTS.md` — Aturan dasar yang selalu aktif saat mengembangkan proyek ini.
+- **Autentikasi aman:** Daftar / masuk dengan bcrypt & opaque session cookie (`HttpOnly`, `SameSite=Lax`).
+- **Bank soal contoh (30 soal):** 10 TWK, 10 TIU, 10 TKP tervalidasi schema.
+- **Mode ujian bebas distraksi:** Tryout SKD (masuk papan skor) & latihan per subtes (TWK/TIU/TKP) dengan timer dari server, auto-save jawaban, ragu-ragu, dan pintasan keyboard (`A–E`, `←/→`, `F`).
+- **Pembahasan lengkap:** Skor per subtes vs passing grade, status lulus/belum lulus, filter soal, dan rincian poin 1–5 untuk TKP.
+- **Adu Skor (Leaderboard):** Peringkat publik berdasarkan skor terbaik tiap peserta (`passed DESC, total_score DESC, duration ASC`) tanpa membocorkan email.
 
 ## Menjalankan Secara Lokal
 
-### Backend (Go)
+### 1. Siapkan MySQL 8
+
+Gunakan MySQL 8 yang sudah tersedia di lokal atau server, lalu buat database `tes-casn` (contoh lokal: user `root` tanpa password, atau disarankan buat user khusus di server produksi):
+
+```sql
+CREATE DATABASE `tes-casn` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+```
+
+### 2. Jalankan Backend (Go)
+
+Cukup `go run main.go` — backend otomatis membaca `.env`, membuat tabel MySQL, dan mengisi 30 soal contoh bila tabel `questions` masih kosong:
 
 ```bash
 cd backend
 cp .env.example .env
-go run ./cmd/api
+# Edit DB_DSN sesuai user/password MySQL kamu, lalu jalankan:
+go run main.go
 ```
 
-Server aktif di `http://localhost:8080`:
-- `GET /api/health` — Cek status server
-- `GET /api/skd-config` — Konfigurasi default SKD (TWK, TIU, TKP)
+Atau jalankan backend Go lewat Docker (semua file Docker ada di folder `backend/`):
 
-### Frontend (Vue)
+```bash
+cd backend
+# Pastikan backend/.env sudah ada; bila MySQL ada di host, pakai host.docker.internal:3306 pada DB_DSN
+docker compose up -d --build
+```
+
+Server aktif di `http://localhost:8080`. Untuk import/update file soal tambahan secara manual:
+
+```bash
+cd backend && go run ./cmd/seed -file data/path_soal_lain.json
+```
+
+### 3. Jalankan Frontend (Vue)
 
 ```bash
 cd frontend
@@ -40,15 +62,24 @@ npm run dev
 
 Buka `http://localhost:5173`. Request `/api/*` otomatis diteruskan ke backend melalui Vite proxy.
 
+## Endpoint Utama
+
+- `GET /api/health` — Cek status API & koneksi MySQL
+- `GET /api/skd-config` — Konfigurasi default SKD dari MySQL
+- `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`
+- `POST /api/sessions`, `GET /api/sessions`, `GET /api/sessions/{id}`
+- `PUT /api/sessions/{id}/answers/{questionId}`, `POST /api/sessions/{id}/submit`
+- `GET /api/leaderboard?mode=tryout_skd&limit=25`
+
 ## Verifikasi & Validasi
 
 ```bash
 # Backend
-cd backend && go test ./... && go build ./...
+cd backend && go test ./... && go vet ./... && go build ./...
 
 # Frontend
 cd frontend && npm run build
 
 # Validasi bank soal JSON
-python3 .agents/skills/question-bank-import/scripts/validate_questions.py path/to/questions.json
+python3 .agents/skills/question-bank-import/scripts/validate_questions.py backend/data/sample_questions.json
 ```

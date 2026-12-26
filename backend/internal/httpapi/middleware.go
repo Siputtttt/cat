@@ -2,10 +2,17 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"strings"
+	"sync"
 	"time"
 )
+
+const maxJSONBodyBytes = 1 << 20 // 1 MiB
 
 func withSecurityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -91,4 +98,72 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return errors.New("body hanya boleh berisi satu objek JSON")
+	}
+	return nil
+}
+
+// ipRateLimiter is a lightweight fixed-window limiter for auth and submit endpoints.
+type ipRateLimiter struct {
+	mu      sync.Mutex
+	maxReqs int
+	window  time.Duration
+	entries map[string]rateEntry
+}
+
+type rateEntry struct {
+	count   int
+	resetAt time.Time
+}
+
+func newIPRateLimiter(maxReqs int, window time.Duration) *ipRateLimiter {
+	return &ipRateLimiter{
+		maxReqs: maxReqs,
+		window:  window,
+		entries: make(map[string]rateEntry),
+	}
+}
+
+func (rl *ipRateLimiter) allow(key string) bool {
+	now := time.Now()
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+
+	if len(rl.entries) > 5000 {
+		for k, v := range rl.entries {
+			if now.After(v.resetAt) {
+				delete(rl.entries, k)
+			}
+		}
+	}
+
+	entry, ok := rl.entries[key]
+	if !ok || now.After(entry.resetAt) {
+		rl.entries[key] = rateEntry{count: 1, resetAt: now.Add(rl.window)}
+		return true
+	}
+	if entry.count >= rl.maxReqs {
+		return false
+	}
+	entry.count++
+	rl.entries[key] = entry
+	return true
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil {
+		return strings.TrimSpace(r.RemoteAddr)
+	}
+	return host
 }
