@@ -1,6 +1,10 @@
-# cat
+# Karsa
 
-Aplikasi web gratis untuk latihan tes CPNS (CAT SKD: TWK, TIU, TKP) multi-user dengan fitur **Adu Skor (Leaderboard)**, kode simpel & aman, dan tampilan modern minimalis.
+Aplikasi web **gratis** untuk latihan tes CPNS (CAT SKD: TWK, TIU, TKP) multi-user dengan fitur **Adu Skor (Leaderboard)**, kode simpel & aman, dan tampilan modern minimalis.
+
+Siapapun bebas memakai dan menjalankan aplikasi ini kalau dirasa berguna untuk persiapan CPNS.
+
+> **Langsung ikut di satu server:** Kalau tidak mau repot setup sendiri dan ingin langsung latihan bareng di server yang sama, bisa daftar atau masuk lewat **https://karsa.muhputra.com/login**.
 
 ## Tech Stack
 

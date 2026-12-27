@@ -4,6 +4,8 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, ApiError } from '../../lib/api'
 import { setCurrentUser } from '../../lib/auth'
 import { alertError, toastSuccess } from '../../lib/alert'
+import { APP_NAME } from '../../lib/brand'
+import BrandMark from '../../components/BrandMark.vue'
 
 const props = defineProps<{
   initialMode: 'login' | 'register'
@@ -65,7 +67,7 @@ async function handleSubmit() {
 <template>
   <div class="auth-page">
     <aside class="auth-side" aria-hidden="false">
-      <RouterLink to="/" class="side-brand">PejuangGratis</RouterLink>
+      <RouterLink to="/" class="side-brand"><BrandMark :size="28" /><span>{{ APP_NAME }}</span></RouterLink>
 
       <div class="side-copy">
         <span class="side-eyebrow">CAT SKD CPNS · 100% GRATIS</span>
@@ -87,7 +89,7 @@ async function handleSubmit() {
 
     <section class="auth-main">
       <div class="mobile-top">
-        <RouterLink to="/" class="side-brand">PejuangGratis</RouterLink>
+        <RouterLink to="/" class="side-brand"><BrandMark :size="28" /><span>{{ APP_NAME }}</span></RouterLink>
         <RouterLink to="/" class="back-home-sm">← Beranda</RouterLink>
       </div>
 
@@ -195,9 +197,13 @@ async function handleSubmit() {
 }
 
 .side-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-family: var(--font-heading);
   font-size: 1.05rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-weight: 800;
+  letter-spacing: -0.025em;
   color: var(--text);
   text-decoration: none;
   width: fit-content;

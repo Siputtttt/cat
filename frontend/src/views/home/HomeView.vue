@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { api, type SKDConfig } from '../../lib/api'
 import { currentUser } from '../../lib/auth'
+import { APP_NAME } from '../../lib/brand'
+import BrandMark from '../../components/BrandMark.vue'
 import { useScrollReveal } from '../../lib/useScrollReveal'
 
 const FALLBACK_CONFIG: SKDConfig = {
@@ -574,7 +576,7 @@ onBeforeUnmount(() => {
 
     <footer class="foot">
       <div class="wrap foot-inner mono">
-        <strong class="foot-brand">PejuangGratis</strong>
+        <strong class="foot-brand"><BrandMark :size="20" /><span>{{ APP_NAME }}</span></strong>
         <span>Simulasi CAT SKD CPNS Gratis · TWK / TIU / TKP</span>
         <div class="foot-links">
           <RouterLink to="/leaderboard">Adu Skor</RouterLink>
@@ -1352,6 +1354,9 @@ onBeforeUnmount(() => {
 }
 
 .foot-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   color: var(--text);
 }
 

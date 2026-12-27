@@ -21,6 +21,8 @@ import {
 } from '@lucide/vue'
 import { activeMode, currentUser, isSuperAdmin, setViewMode, signOut, type ViewMode } from '../lib/auth'
 import { confirmAction, toastInfo } from '../lib/alert'
+import { APP_NAME } from '../lib/brand'
+import BrandMark from './BrandMark.vue'
 
 const props = defineProps<{
   theme: 'light' | 'dark'
@@ -183,9 +185,9 @@ watch(
       aria-label="Menu dashboard"
     >
       <div class="sidebar-top">
-        <RouterLink to="/" class="brand" :title="sidebarCollapsed ? 'PejuangGratis' : undefined">
-          <span class="brand-mark" aria-hidden="true">pg</span>
-          <span class="sidebar-label">PejuangGratis</span>
+        <RouterLink to="/" class="brand" :title="sidebarCollapsed ? APP_NAME : undefined">
+          <BrandMark :size="28" />
+          <span class="sidebar-label">{{ APP_NAME }}</span>
         </RouterLink>
         <button
           type="button"
@@ -418,29 +420,13 @@ watch(
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   font-family: var(--font-heading);
   font-weight: 800;
-  font-size: 0.98rem;
+  font-size: 1rem;
   letter-spacing: -0.025em;
   color: var(--text);
   text-decoration: none;
-}
-
-.brand-mark {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  background: var(--text);
-  color: var(--surface);
-  font-size: 0.72rem;
-  font-weight: 800;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  text-transform: uppercase;
-  letter-spacing: -0.02em;
-  flex-shrink: 0;
 }
 
 .close-drawer {

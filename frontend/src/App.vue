@@ -3,6 +3,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { currentUser, loadCurrentUser, signOut } from './lib/auth'
 import { confirmAction, toastInfo } from './lib/alert'
+import { APP_NAME } from './lib/brand'
+import BrandMark from './components/BrandMark.vue'
 import DashboardLayout from './components/DashboardLayout.vue'
 
 const route = useRoute()
@@ -154,8 +156,8 @@ onBeforeUnmount(() => {
       <header class="topbar" :class="{ scrolled }">
         <div class="topbar-inner">
           <RouterLink to="/" class="brand">
-            <span class="brand-mark" aria-hidden="true">pg</span>
-            <span class="brand-text">PejuangGratis</span>
+            <BrandMark :size="28" />
+            <span class="brand-text">{{ APP_NAME }}</span>
           </RouterLink>
 
           <nav class="nav-group" aria-label="Navigasi utama">
@@ -301,29 +303,14 @@ onBeforeUnmount(() => {
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   font-weight: 800;
-  font-size: 0.96rem;
+  font-size: 0.98rem;
   letter-spacing: -0.025em;
   color: var(--text);
   text-decoration: none;
   white-space: nowrap;
   padding-right: 4px;
-}
-
-.brand-mark {
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  background: var(--text);
-  color: var(--surface);
-  font-size: 0.74rem;
-  font-weight: 800;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  text-transform: uppercase;
-  letter-spacing: -0.03em;
 }
 
 /* Inner pill tray for section links */
