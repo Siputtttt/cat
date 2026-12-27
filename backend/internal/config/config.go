@@ -24,10 +24,19 @@ type Config struct {
 	DBDSN           string
 	CookieSecure    bool
 	SessionTTLHours int
-	AdminName       string
-	AdminEmail      string
-	AdminPassword   string
-	AdminRole       string
+	AdminName          string
+	AdminEmail         string
+	AdminPassword      string
+	AdminRole          string
+	GoogleClientID     string
+	GoogleClientSecret string
+	GoogleRedirectURL  string
+	FrontendURL        string
+}
+
+// GoogleOAuthEnabled reports whether all required Google OAuth settings are configured.
+func (c Config) GoogleOAuthEnabled() bool {
+	return c.GoogleClientID != "" && c.GoogleClientSecret != "" && c.GoogleRedirectURL != ""
 }
 
 // Load reads optional .env file (without overriding existing env vars) and returns Config.
@@ -36,23 +45,32 @@ func Load() Config {
 
 	env := getEnv("APP_ENV", "development")
 	cookieSecureDefault := env == "production"
+	allowedOrigins := parseCSV(getEnv("ALLOWED_ORIGINS", "http://localhost:5173"))
+	defaultFrontendURL := "http://localhost:5173"
+	if len(allowedOrigins) > 0 {
+		defaultFrontendURL = allowedOrigins[0]
+	}
 
 	cfg := Config{
-		Env:             env,
-		Port:            getEnv("PORT", "8080"),
-		AllowedOrigins:  parseCSV(getEnv("ALLOWED_ORIGINS", "http://localhost:5173")),
-		DBHost:          getEnv("DB_HOST", ""),
-		DBPort:          getEnv("DB_PORT", "3306"),
-		DBUser:          getEnv("DB_USER", ""),
-		DBPassword:      os.Getenv("DB_PASSWORD"),
-		DBName:          getEnv("DB_NAME", ""),
-		DBTLS:           getEnv("DB_TLS", ""),
-		CookieSecure:    parseBool(getEnv("COOKIE_SECURE", ""), cookieSecureDefault),
-		SessionTTLHours: parseInt(getEnv("SESSION_TTL_HOURS", "168"), 168),
-		AdminName:       getEnv("ADMIN_NAME", "Super Admin"),
-		AdminEmail:      strings.ToLower(getEnv("ADMIN_EMAIL", "")),
-		AdminPassword:   os.Getenv("ADMIN_PASSWORD"),
-		AdminRole:       strings.ToLower(getEnv("ADMIN_ROLE", "superadmin")),
+		Env:                env,
+		Port:               getEnv("PORT", "8080"),
+		AllowedOrigins:     allowedOrigins,
+		DBHost:             getEnv("DB_HOST", ""),
+		DBPort:             getEnv("DB_PORT", "3306"),
+		DBUser:             getEnv("DB_USER", ""),
+		DBPassword:         os.Getenv("DB_PASSWORD"),
+		DBName:             getEnv("DB_NAME", ""),
+		DBTLS:              getEnv("DB_TLS", ""),
+		CookieSecure:       parseBool(getEnv("COOKIE_SECURE", ""), cookieSecureDefault),
+		SessionTTLHours:    parseInt(getEnv("SESSION_TTL_HOURS", "168"), 168),
+		AdminName:          getEnv("ADMIN_NAME", "Super Admin"),
+		AdminEmail:         strings.ToLower(getEnv("ADMIN_EMAIL", "")),
+		AdminPassword:      os.Getenv("ADMIN_PASSWORD"),
+		AdminRole:          strings.ToLower(getEnv("ADMIN_ROLE", "superadmin")),
+		GoogleClientID:     getEnv("GOOGLE_CLIENT_ID", ""),
+		GoogleClientSecret: getEnv("GOOGLE_CLIENT_SECRET", ""),
+		GoogleRedirectURL:  getEnv("GOOGLE_REDIRECT_URL", ""),
+		FrontendURL:        strings.TrimRight(getEnv("FRONTEND_URL", defaultFrontendURL), "/"),
 	}
 	cfg.DBDSN = BuildMySQLDSN(cfg)
 	return cfg

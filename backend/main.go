@@ -75,6 +75,10 @@ func main() {
 		logger.Error("failed ensuring user onboarding schema", "error", err)
 		os.Exit(1)
 	}
+	if err := db.EnsureUserGoogleAuthSchema(ctx, conn); err != nil {
+		logger.Error("failed ensuring user google auth schema", "error", err)
+		os.Exit(1)
+	}
 
 	myStore := store.NewMySQLStore(conn)
 	if err := myStore.SeedDefaultSKDConfig(ctx); err != nil {

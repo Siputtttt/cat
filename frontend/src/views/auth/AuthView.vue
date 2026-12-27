@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, BookOpen, CheckCircle2, ShieldCheck } from '@lucide/vue'
 import { api, ApiError } from '../../lib/api'
-import { setCurrentUser } from '../../lib/auth'
+import { currentUser, loadCurrentUser, setCurrentUser } from '../../lib/auth'
 import { alertError, toastSuccess } from '../../lib/alert'
 import { APP_NAME } from '../../lib/brand'
 import BrandMark from '../../components/BrandMark.vue'
@@ -21,7 +21,161 @@ const name = ref('')
 const email = ref('')
 const password = ref('')
 const loading = ref(false)
+const googleLoading = ref(false)
 const errorMsg = ref('')
+
+let googlePopup: Window | null = null
+let googlePopupTimer: number | null = null
+let googleAuthChannel: BroadcastChannel | null = null
+let handlingGoogleResult = false
+
+const OAUTH_MESSAGE_TYPE = 'tes-casn:google-auth'
+const OAUTH_ERROR_MESSAGES: Record<string, string> = {
+  cancelled: 'Proses masuk dengan Google dibatalkan.',
+  invalid_state: 'Sesi verifikasi Google tidak valid atau kedaluwarsa. Silakan coba lagi.',
+  unverified_email: 'Email Google kamu belum terverifikasi. Verifikasi dulu lalu coba lagi.',
+  account_conflict: 'Email ini sudah terhubung dengan akun Google lain.',
+  unavailable: 'Login Google belum diaktifkan di server.',
+  failed: 'Gagal masuk dengan Google. Silakan coba lagi beberapa saat.',
+}
+
+// Use Vite's /api proxy in dev so the popup stays on the frontend origin (matches GOOGLE_REDIRECT_URL).
+const authApiBase = import.meta.env.DEV ? '' : (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')
+
+const allowedOAuthOrigins = computed(() => {
+  const origins = new Set<string>()
+  if (typeof window !== 'undefined') origins.add(window.location.origin)
+  if (authApiBase) {
+    try {
+      origins.add(new URL(authApiBase).origin)
+    } catch {
+      // Ignore invalid URL config.
+    }
+  }
+  return origins
+})
+
+function safeNextPath(candidate?: string): string {
+  const next = typeof candidate === 'string' ? candidate : typeof route.query.next === 'string' ? route.query.next : ''
+  if (next.startsWith('/') && !next.startsWith('//') && !next.includes('\\')) return next
+  return '/dashboard'
+}
+
+function buildGoogleAuthUrl(popup: boolean): string {
+  const params = new URLSearchParams({ next: safeNextPath() })
+  if (popup) params.set('mode', 'popup')
+  return `${authApiBase}/api/auth/google?${params.toString()}`
+}
+
+function cleanupGooglePopupWatcher() {
+  if (googlePopupTimer !== null) {
+    window.clearInterval(googlePopupTimer)
+    googlePopupTimer = null
+  }
+  googlePopup = null
+  googleLoading.value = false
+}
+
+function handleGoogleAuth() {
+  errorMsg.value = ''
+  handlingGoogleResult = false
+  const width = 500
+  const height = 620
+  const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2))
+  const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - height) / 2))
+  const features = `popup=yes,width=${width},height=${height},left=${left},top=${top}`
+
+  const popup = window.open(buildGoogleAuthUrl(true), 'tes-casn-google-auth', features)
+  if (!popup) {
+    // Fallback to standard redirect if browser blocks popups.
+    window.location.href = buildGoogleAuthUrl(false)
+    return
+  }
+
+  cleanupGooglePopupWatcher()
+  googlePopup = popup
+  googleLoading.value = true
+  popup.focus()
+
+  googlePopupTimer = window.setInterval(() => {
+    if (!googlePopup || googlePopup.closed) {
+      cleanupGooglePopupWatcher()
+    }
+  }, 400)
+}
+
+async function processGoogleAuthPayload(data: { type?: string; ok?: boolean; next?: string; error?: string } | null) {
+  if (!data || data.type !== OAUTH_MESSAGE_TYPE) return
+  if (handlingGoogleResult) return
+  handlingGoogleResult = true
+
+  const popupRef = googlePopup
+  cleanupGooglePopupWatcher()
+  if (popupRef && !popupRef.closed) {
+    try {
+      popupRef.close()
+    } catch {
+      // Ignore if browser restricts closing the popup from opener.
+    }
+  }
+
+  if (data.ok) {
+    await loadCurrentUser(true)
+    if (currentUser.value) {
+      toastSuccess('Berhasil masuk', `Halo kembali, ${currentUser.value.name}!`)
+      router.push(safeNextPath(data.next))
+      return
+    }
+    handlingGoogleResult = false
+    errorMsg.value = OAUTH_ERROR_MESSAGES.failed
+    return
+  }
+
+  handlingGoogleResult = false
+  const code = typeof data.error === 'string' ? data.error : 'failed'
+  errorMsg.value = OAUTH_ERROR_MESSAGES[code] ?? OAUTH_ERROR_MESSAGES.failed
+}
+
+async function handleGoogleMessage(event: MessageEvent) {
+  if (!allowedOAuthOrigins.value.has(event.origin)) return
+  if (googlePopup && event.source !== googlePopup) return
+  await processGoogleAuthPayload(event.data as { type?: string; ok?: boolean; next?: string; error?: string } | null)
+}
+
+function consumeOAuthError() {
+  const raw = typeof route.query.oauth_error === 'string' ? route.query.oauth_error : ''
+  if (!raw) return
+  errorMsg.value = OAUTH_ERROR_MESSAGES[raw] ?? OAUTH_ERROR_MESSAGES.failed
+  const { oauth_error: _ignored, ...restQuery } = route.query
+  router.replace({ path: route.path, query: restQuery })
+}
+
+onMounted(() => {
+  window.addEventListener('message', handleGoogleMessage)
+  if (typeof BroadcastChannel === 'function') {
+    googleAuthChannel = new BroadcastChannel(OAUTH_MESSAGE_TYPE)
+    googleAuthChannel.onmessage = (event: MessageEvent) => {
+      void processGoogleAuthPayload(event.data as { type?: string; ok?: boolean; next?: string; error?: string } | null)
+    }
+  }
+  consumeOAuthError()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('message', handleGoogleMessage)
+  if (googleAuthChannel) {
+    googleAuthChannel.close()
+    googleAuthChannel = null
+  }
+  cleanupGooglePopupWatcher()
+})
+
+watch(
+  () => route.query.oauth_error,
+  () => {
+    consumeOAuthError()
+  },
+)
 
 watch(
   () => props.initialMode,
@@ -30,12 +184,6 @@ watch(
     errorMsg.value = ''
   },
 )
-
-function safeNextPath(): string {
-  const next = typeof route.query.next === 'string' ? route.query.next : ''
-  if (next.startsWith('/') && !next.startsWith('//')) return next
-  return '/dashboard'
-}
 
 function switchTab(next: 'login' | 'register') {
   if (mode.value === next) return
@@ -161,6 +309,45 @@ async function handleSubmit() {
 
           <div v-if="errorMsg" class="alert" role="alert">{{ errorMsg }}</div>
 
+          <button
+            type="button"
+            class="google-btn"
+            :disabled="loading || googleLoading"
+            @click="handleGoogleAuth"
+          >
+            <svg class="google-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                fill="#4285F4"
+                d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+              />
+              <path
+                fill="#34A853"
+                d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+              />
+              <path
+                fill="#FBBC05"
+                d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+              />
+              <path
+                fill="#EA4335"
+                d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+              />
+            </svg>
+            <span>
+              {{
+                googleLoading
+                  ? 'Menghubungkan ke Google...'
+                  : mode === 'register'
+                    ? 'Daftar dengan Google'
+                    : 'Masuk dengan Google'
+              }}
+            </span>
+          </button>
+
+          <div class="divider" role="separator">
+            <span>atau</span>
+          </div>
+
           <form class="form" @submit.prevent="handleSubmit">
             <label v-if="mode === 'register'" class="field">
               <span>Nama tampilan (untuk papan skor)</span>
@@ -209,6 +396,11 @@ async function handleSubmit() {
               }}
             </button>
           </form>
+
+          <p class="auth-legal">
+            Dengan masuk atau mendaftar, Anda menyetujui
+            <RouterLink to="/privacy">Kebijakan Privasi</RouterLink> {{ APP_NAME }}.
+          </p>
         </div>
       </div>
     </main>
@@ -511,6 +703,66 @@ async function handleSubmit() {
   font-weight: 600;
 }
 
+.google-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-inset);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease;
+}
+
+.google-btn:hover:not(:disabled) {
+  background: var(--surface);
+  border-color: var(--accent-border);
+  transform: translateY(-1px);
+}
+
+.google-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.google-btn:focus-visible {
+  outline: none;
+  border-color: var(--accent-bright);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.2);
+}
+
+.google-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.divider::before,
+.divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
 .form {
   display: flex;
   flex-direction: column;
@@ -567,6 +819,25 @@ async function handleSubmit() {
 .submit-btn:disabled {
   opacity: 0.6;
   cursor: wait;
+}
+
+.auth-legal {
+  margin: 16px 0 0;
+  text-align: center;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.auth-legal a {
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.auth-legal a:hover {
+  color: var(--accent-hover);
 }
 
 @media (max-width: 920px) {

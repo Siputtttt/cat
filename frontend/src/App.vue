@@ -194,6 +194,14 @@ onBeforeUnmount(() => {
           >
             Adu Skor
           </RouterLink>
+          <RouterLink
+            to="/privacy"
+            class="nav-link"
+            :class="{ 'is-active': route.name === 'privacy' }"
+            :aria-current="route.name === 'privacy' ? 'page' : undefined"
+          >
+            Privasi
+          </RouterLink>
         </nav>
 
         <div class="nav-actions">
@@ -242,6 +250,7 @@ onBeforeUnmount(() => {
             {{ sec.label }}
           </a>
           <RouterLink to="/leaderboard" @click="mobileMenuOpen = false">Adu Skor</RouterLink>
+          <RouterLink to="/privacy" @click="mobileMenuOpen = false">Privasi</RouterLink>
 
           <div class="mobile-menu-cta">
             <template v-if="currentUser">

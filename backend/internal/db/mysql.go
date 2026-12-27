@@ -597,6 +597,69 @@ func EnsureUserOnboardingSchema(ctx context.Context, conn *sql.DB) error {
 	return nil
 }
 
+// EnsureUserGoogleAuthSchema idempotently allows nullable users.password_hash
+// and adds a unique nullable users.google_id column for Google OAuth sign-in.
+func EnsureUserGoogleAuthSchema(ctx context.Context, conn *sql.DB) error {
+	var isNullable string
+	if err := conn.QueryRowContext(ctx, `
+		SELECT IS_NULLABLE
+		FROM information_schema.COLUMNS
+		WHERE TABLE_SCHEMA = DATABASE()
+		  AND TABLE_NAME = 'users'
+		  AND COLUMN_NAME = 'password_hash'
+	`).Scan(&isNullable); err != nil {
+		return fmt.Errorf("inspect users.password_hash nullability: %w", err)
+	}
+	if strings.ToUpper(isNullable) != "YES" {
+		if _, err := conn.ExecContext(ctx, `
+			ALTER TABLE users
+			MODIFY COLUMN password_hash VARCHAR(255) NULL
+		`); err != nil {
+			return fmt.Errorf("make users.password_hash nullable: %w", err)
+		}
+	}
+
+	hasGoogleID, err := columnExists(ctx, conn, "users", "google_id")
+	if err != nil {
+		return err
+	}
+	if !hasGoogleID {
+		if _, err := conn.ExecContext(ctx, `
+			ALTER TABLE users
+			ADD COLUMN google_id VARCHAR(64) NULL AFTER email
+		`); err != nil {
+			return fmt.Errorf("add users.google_id column: %w", err)
+		}
+	}
+
+	hasIndex, err := indexExists(ctx, conn, "users", "uq_users_google_id")
+	if err != nil {
+		return err
+	}
+	if !hasIndex {
+		if _, err := conn.ExecContext(ctx, `
+			ALTER TABLE users
+			ADD UNIQUE KEY uq_users_google_id (google_id)
+		`); err != nil {
+			return fmt.Errorf("add uq_users_google_id unique key: %w", err)
+		}
+	}
+
+	hasAvatarURL, err := columnExists(ctx, conn, "users", "avatar_url")
+	if err != nil {
+		return err
+	}
+	if !hasAvatarURL {
+		if _, err := conn.ExecContext(ctx, `
+			ALTER TABLE users
+			ADD COLUMN avatar_url VARCHAR(512) NULL AFTER google_id
+		`); err != nil {
+			return fmt.Errorf("add users.avatar_url column: %w", err)
+		}
+	}
+	return nil
+}
+
 func tableExists(ctx context.Context, conn *sql.DB, tableName string) (bool, error) {
 	var count int
 	err := conn.QueryRowContext(ctx, `

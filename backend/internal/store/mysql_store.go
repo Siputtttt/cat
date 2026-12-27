@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -284,24 +285,259 @@ func (s *MySQLStore) EnsurePrivilegedUser(ctx context.Context, name, email, pass
 
 func (s *MySQLStore) GetUserByEmail(ctx context.Context, email string) (UserRow, error) {
 	var u UserRow
+	var googleID sql.NullString
+	var avatarURL sql.NullString
+	var passwordHash sql.NullString
 	var onboardingAt sql.NullTime
 	err := s.db.QueryRowContext(ctx, `
-		SELECT u.id, u.name, u.email, u.role_id, r.code, u.password_hash, u.onboarding_completed_at, u.created_at
+		SELECT u.id, u.name, u.email, u.google_id, u.avatar_url, u.role_id, r.code, u.password_hash, u.onboarding_completed_at, u.created_at
 		FROM users u
 		JOIN roles r ON r.id = u.role_id
 		WHERE u.email = ?
-	`, email).Scan(&u.ID, &u.Name, &u.Email, &u.RoleID, &u.Role, &u.PasswordHash, &onboardingAt, &u.CreatedAt)
+	`, email).Scan(&u.ID, &u.Name, &u.Email, &googleID, &avatarURL, &u.RoleID, &u.Role, &passwordHash, &onboardingAt, &u.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return UserRow{}, ErrNotFound
 	}
 	if err != nil {
 		return UserRow{}, err
 	}
+	if googleID.Valid {
+		u.GoogleID = googleID.String
+	}
+	if avatarURL.Valid {
+		a := avatarURL.String
+		u.AvatarURL = &a
+	}
+	if passwordHash.Valid {
+		u.PasswordHash = passwordHash.String
+	}
 	if onboardingAt.Valid {
 		t := onboardingAt.Time
 		u.OnboardingCompletedAt = &t
 	}
 	return u, nil
+}
+
+// FindOrCreateGoogleUser looks up a user by Google subject ID, safely links an existing
+// verified email account if unlinked, refreshes avatar_url when provided, or creates a new regular user.
+func (s *MySQLStore) FindOrCreateGoogleUser(ctx context.Context, googleID, name, email, avatarURL string) (auth.User, bool, error) {
+	googleID = strings.TrimSpace(googleID)
+	email = strings.ToLower(strings.TrimSpace(email))
+	if googleID == "" || email == "" {
+		return auth.User{}, false, ErrInvalidInput
+	}
+	displayName := sanitizeGoogleDisplayName(name, email)
+	cleanAvatar := sanitizeAvatarURL(avatarURL)
+	var avatarArg sql.NullString
+	if cleanAvatar != nil {
+		avatarArg = sql.NullString{String: *cleanAvatar, Valid: true}
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return auth.User{}, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if u, found, err := findAuthUserByGoogleIDTx(ctx, tx, googleID); err != nil {
+		return auth.User{}, false, err
+	} else if found {
+		if cleanAvatar != nil && (u.AvatarURL == nil || *u.AvatarURL != *cleanAvatar) {
+			if _, err := tx.ExecContext(ctx, `UPDATE users SET avatar_url = ? WHERE id = ?`, avatarArg, u.ID); err != nil {
+				return auth.User{}, false, err
+			}
+			u.AvatarURL = cleanAvatar
+		}
+		if err := tx.Commit(); err != nil {
+			return auth.User{}, false, err
+		}
+		return u, false, nil
+	}
+
+	var existingID, existingName, existingEmail, existingRole string
+	var existingRoleID uint8
+	var existingGoogleID sql.NullString
+	var existingAvatar sql.NullString
+	var existingOnboarding sql.NullTime
+	var existingCreatedAt time.Time
+	err = tx.QueryRowContext(ctx, `
+		SELECT u.id, u.name, u.email, u.google_id, u.avatar_url, u.role_id, r.code, u.onboarding_completed_at, u.created_at
+		FROM users u
+		JOIN roles r ON r.id = u.role_id
+		WHERE u.email = ?
+		FOR UPDATE
+	`, email).Scan(&existingID, &existingName, &existingEmail, &existingGoogleID, &existingAvatar, &existingRoleID, &existingRole, &existingOnboarding, &existingCreatedAt)
+	if err == nil {
+		if existingGoogleID.Valid && existingGoogleID.String != "" && existingGoogleID.String != googleID {
+			return auth.User{}, false, ErrConflict
+		}
+		if !existingGoogleID.Valid || existingGoogleID.String == "" {
+			if cleanAvatar != nil {
+				if _, err := tx.ExecContext(ctx, `
+					UPDATE users SET google_id = ?, avatar_url = ? WHERE id = ? AND google_id IS NULL
+				`, googleID, avatarArg, existingID); err != nil {
+					var mysqlErr *mysql.MySQLError
+					if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
+						return auth.User{}, false, ErrConflict
+					}
+					return auth.User{}, false, err
+				}
+				existingAvatar = avatarArg
+			} else if _, err := tx.ExecContext(ctx, `
+				UPDATE users SET google_id = ? WHERE id = ? AND google_id IS NULL
+			`, googleID, existingID); err != nil {
+				var mysqlErr *mysql.MySQLError
+				if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
+					return auth.User{}, false, ErrConflict
+				}
+				return auth.User{}, false, err
+			}
+		} else if cleanAvatar != nil && (!existingAvatar.Valid || existingAvatar.String != *cleanAvatar) {
+			if _, err := tx.ExecContext(ctx, `UPDATE users SET avatar_url = ? WHERE id = ?`, avatarArg, existingID); err != nil {
+				return auth.User{}, false, err
+			}
+			existingAvatar = avatarArg
+		}
+		if err := tx.Commit(); err != nil {
+			return auth.User{}, false, err
+		}
+		u := auth.User{
+			ID:        existingID,
+			Name:      existingName,
+			Email:     existingEmail,
+			RoleID:    existingRoleID,
+			Role:      existingRole,
+			CreatedAt: existingCreatedAt,
+		}
+		if existingAvatar.Valid {
+			a := existingAvatar.String
+			u.AvatarURL = &a
+		}
+		if existingOnboarding.Valid {
+			t := existingOnboarding.Time
+			u.OnboardingCompletedAt = &t
+		}
+		return u, false, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return auth.User{}, false, err
+	}
+
+	id, err := auth.NewID()
+	if err != nil {
+		return auth.User{}, false, err
+	}
+	now := config.Now()
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO users (id, name, email, google_id, avatar_url, role_id, password_hash, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
+	`, id, displayName, email, googleID, avatarArg, auth.RoleIDUser, now)
+	if err != nil {
+		var mysqlErr *mysql.MySQLError
+		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
+			_ = tx.Rollback()
+			if u, found, lookupErr := s.findAuthUserByGoogleID(ctx, googleID); lookupErr == nil && found {
+				return u, false, nil
+			}
+			return auth.User{}, false, ErrDuplicate
+		}
+		return auth.User{}, false, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return auth.User{}, false, err
+	}
+	return auth.User{
+		ID:        id,
+		Name:      displayName,
+		Email:     email,
+		AvatarURL: cleanAvatar,
+		RoleID:    auth.RoleIDUser,
+		Role:      auth.RoleUser,
+		CreatedAt: now,
+	}, true, nil
+}
+
+func (s *MySQLStore) findAuthUserByGoogleID(ctx context.Context, googleID string) (auth.User, bool, error) {
+	var u auth.User
+	var avatarURL sql.NullString
+	var onboardingAt sql.NullTime
+	err := s.db.QueryRowContext(ctx, `
+		SELECT u.id, u.name, u.email, u.avatar_url, u.role_id, r.code, u.onboarding_completed_at, u.created_at
+		FROM users u
+		JOIN roles r ON r.id = u.role_id
+		WHERE u.google_id = ?
+	`, googleID).Scan(&u.ID, &u.Name, &u.Email, &avatarURL, &u.RoleID, &u.Role, &onboardingAt, &u.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return auth.User{}, false, nil
+	}
+	if err != nil {
+		return auth.User{}, false, err
+	}
+	if avatarURL.Valid {
+		a := avatarURL.String
+		u.AvatarURL = &a
+	}
+	if onboardingAt.Valid {
+		t := onboardingAt.Time
+		u.OnboardingCompletedAt = &t
+	}
+	return u, true, nil
+}
+
+func findAuthUserByGoogleIDTx(ctx context.Context, tx *sql.Tx, googleID string) (auth.User, bool, error) {
+	var u auth.User
+	var avatarURL sql.NullString
+	var onboardingAt sql.NullTime
+	err := tx.QueryRowContext(ctx, `
+		SELECT u.id, u.name, u.email, u.avatar_url, u.role_id, r.code, u.onboarding_completed_at, u.created_at
+		FROM users u
+		JOIN roles r ON r.id = u.role_id
+		WHERE u.google_id = ?
+	`, googleID).Scan(&u.ID, &u.Name, &u.Email, &avatarURL, &u.RoleID, &u.Role, &onboardingAt, &u.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return auth.User{}, false, nil
+	}
+	if err != nil {
+		return auth.User{}, false, err
+	}
+	if avatarURL.Valid {
+		a := avatarURL.String
+		u.AvatarURL = &a
+	}
+	if onboardingAt.Valid {
+		t := onboardingAt.Time
+		u.OnboardingCompletedAt = &t
+	}
+	return u, true, nil
+}
+
+func sanitizeAvatarURL(raw string) *string {
+	clean := strings.TrimSpace(raw)
+	if clean == "" || len(clean) > 512 {
+		return nil
+	}
+	parsed, err := url.Parse(clean)
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+		return nil
+	}
+	return &clean
+}
+
+func sanitizeGoogleDisplayName(name, email string) string {
+	clean := strings.TrimSpace(name)
+	if len([]rune(clean)) < 2 {
+		local, _, _ := strings.Cut(email, "@")
+		clean = strings.TrimSpace(local)
+	}
+	runes := []rune(clean)
+	if len(runes) < 2 {
+		return "Peserta"
+	}
+	if len(runes) > 100 {
+		return string(runes[:100])
+	}
+	return clean
 }
 
 func (s *MySQLStore) CreateAuthSession(ctx context.Context, tokenHash, userID string, expiresAt time.Time) error {
@@ -314,19 +550,24 @@ func (s *MySQLStore) CreateAuthSession(ctx context.Context, tokenHash, userID st
 
 func (s *MySQLStore) GetUserBySessionTokenHash(ctx context.Context, tokenHash string) (auth.User, error) {
 	var u auth.User
+	var avatarURL sql.NullString
 	var onboardingAt sql.NullTime
 	err := s.db.QueryRowContext(ctx, `
-		SELECT u.id, u.name, u.email, u.role_id, r.code, u.onboarding_completed_at, u.created_at
+		SELECT u.id, u.name, u.email, u.avatar_url, u.role_id, r.code, u.onboarding_completed_at, u.created_at
 		FROM auth_sessions s
 		JOIN users u ON u.id = s.user_id
 		JOIN roles r ON r.id = u.role_id
 		WHERE s.token_hash = ? AND s.expires_at > NOW(3)
-	`, tokenHash).Scan(&u.ID, &u.Name, &u.Email, &u.RoleID, &u.Role, &onboardingAt, &u.CreatedAt)
+	`, tokenHash).Scan(&u.ID, &u.Name, &u.Email, &avatarURL, &u.RoleID, &u.Role, &onboardingAt, &u.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return auth.User{}, ErrNotFound
 	}
 	if err != nil {
 		return auth.User{}, err
+	}
+	if avatarURL.Valid {
+		a := avatarURL.String
+		u.AvatarURL = &a
 	}
 	if onboardingAt.Valid {
 		t := onboardingAt.Time

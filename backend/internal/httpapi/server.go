@@ -23,6 +23,7 @@ type Store interface {
 	UpdateSKDConfig(ctx context.Context, code string, input store.SKDConfigUpdate) (store.SKDConfig, error)
 	CreateUser(ctx context.Context, name, email, passwordHash string) (auth.User, error)
 	GetUserByEmail(ctx context.Context, email string) (store.UserRow, error)
+	FindOrCreateGoogleUser(ctx context.Context, googleID, name, email, avatarURL string) (auth.User, bool, error)
 	CreateAuthSession(ctx context.Context, tokenHash, userID string, expiresAt time.Time) error
 	GetUserBySessionTokenHash(ctx context.Context, tokenHash string) (auth.User, error)
 	DeleteAuthSession(ctx context.Context, tokenHash string) error
@@ -70,6 +71,7 @@ type apiServer struct {
 	authLimiter   *ipRateLimiter
 	submitLimiter *ipRateLimiter
 	uploadLimiter *ipRateLimiter
+	googleOAuth   googleOAuthEndpoints
 }
 
 // NewHandler wires routes and middleware into a single http.Handler.
@@ -87,6 +89,7 @@ func NewHandlerWithRecorder(cfg config.Config, logger *slog.Logger, st Store, re
 		authLimiter:   newIPRateLimiter(authRateLimitPerMinute, time.Minute),
 		submitLimiter: newIPRateLimiter(submitRateLimitPerMinute, time.Minute),
 		uploadLimiter: newIPRateLimiter(uploadRateLimitPerMinute, time.Minute),
+		googleOAuth:   defaultGoogleOAuthEndpoints(),
 	}
 
 	mux := http.NewServeMux()
@@ -95,6 +98,8 @@ func NewHandlerWithRecorder(cfg config.Config, logger *slog.Logger, st Store, re
 
 	mux.HandleFunc("POST /api/auth/register", s.handleRegister)
 	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
+	mux.HandleFunc("GET /api/auth/google", s.handleGoogleLogin)
+	mux.HandleFunc("GET /api/auth/google/callback", s.handleGoogleCallback)
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/auth/me", s.requireAuth(s.handleMe))
 	mux.HandleFunc("POST /api/auth/onboarding/complete", s.requireAuth(s.handleCompleteOnboarding))
@@ -310,7 +315,15 @@ func (s *apiServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	row, err := s.store.GetUserByEmail(r.Context(), email)
-	if err != nil || !auth.VerifyPassword(row.PasswordHash, req.Password) {
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "Email atau kata sandi salah.")
+		return
+	}
+	if row.PasswordHash == "" {
+		writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "Akun ini terhubung dengan Google. Silakan masuk dengan Google.")
+		return
+	}
+	if !auth.VerifyPassword(row.PasswordHash, req.Password) {
 		writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "Email atau kata sandi salah.")
 		return
 	}
@@ -327,6 +340,7 @@ func (s *apiServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 			ID:                    row.ID,
 			Name:                  row.Name,
 			Email:                 row.Email,
+			AvatarURL:             row.AvatarURL,
 			RoleID:                row.RoleID,
 			Role:                  row.Role,
 			OnboardingCompletedAt: row.OnboardingCompletedAt,

@@ -191,6 +191,17 @@ const userInitials = computed(() => {
   return parts.map((p) => p[0]?.toUpperCase() ?? '').join('')
 })
 
+const avatarBroken = ref(false)
+const avatarUrl = computed(() => {
+  const raw = currentUser.value?.avatar_url?.trim() || ''
+  return raw.startsWith('https://') ? raw : ''
+})
+const showAvatar = computed(() => Boolean(avatarUrl.value) && !avatarBroken.value)
+
+watch(avatarUrl, () => {
+  avatarBroken.value = false
+})
+
 const roleLabel = computed(() =>
   currentUser.value?.role === 'superadmin' ? 'Super Admin' : 'Peserta',
 )
@@ -563,7 +574,17 @@ onBeforeUnmount(() => {
               aria-label="Menu profil"
               @click.stop="profileOpen = !profileOpen"
             >
-              <div class="avatar top-avatar" aria-hidden="true">{{ userInitials }}</div>
+              <div class="avatar top-avatar" :aria-hidden="!showAvatar">
+                <img
+                  v-if="showAvatar"
+                  :src="avatarUrl"
+                  :alt="currentUser?.name || 'Foto profil'"
+                  class="avatar-img"
+                  referrerpolicy="no-referrer"
+                  @error="avatarBroken = true"
+                />
+                <template v-else>{{ userInitials }}</template>
+              </div>
               <div class="profile-trigger-meta">
                 <strong>{{ currentUser?.name || 'Pengguna' }}</strong>
                 <span>{{ roleLabel }}</span>
@@ -580,7 +601,17 @@ onBeforeUnmount(() => {
             <transition name="pop-drop">
               <div v-if="profileOpen" class="profile-dropdown" role="menu">
                 <div class="dropdown-header">
-                  <div class="avatar lg-avatar" aria-hidden="true">{{ userInitials }}</div>
+                  <div class="avatar lg-avatar" :aria-hidden="!showAvatar">
+                    <img
+                      v-if="showAvatar"
+                      :src="avatarUrl"
+                      :alt="currentUser?.name || 'Foto profil'"
+                      class="avatar-img"
+                      referrerpolicy="no-referrer"
+                      @error="avatarBroken = true"
+                    />
+                    <template v-else>{{ userInitials }}</template>
+                  </div>
                   <div class="dropdown-user">
                     <strong>{{ currentUser?.name || 'Pengguna' }}</strong>
                     <span>{{ currentUser?.email || '' }}</span>
@@ -1190,6 +1221,7 @@ onBeforeUnmount(() => {
 .avatar {
   flex-shrink: 0;
   border-radius: 7px;
+  overflow: hidden;
   background: var(--accent-soft);
   color: var(--accent-light);
   border: 1px solid var(--accent-border);
@@ -1198,6 +1230,13 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+
+.avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .top-avatar {

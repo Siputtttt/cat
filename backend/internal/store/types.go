@@ -60,6 +60,8 @@ type UserRow struct {
 	ID                    string
 	Name                  string
 	Email                 string
+	GoogleID              string
+	AvatarURL             *string
 	RoleID                uint8
 	Role                  string
 	PasswordHash          string

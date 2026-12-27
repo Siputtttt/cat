@@ -13,6 +13,7 @@ import SkdSettingsView from '../views/dashboard/pengaturan/SkdSettingsView.vue'
 import ExamView from '../views/exam/ExamView.vue'
 import ReviewView from '../views/dashboard/pembahasan/ReviewView.vue'
 import LeaderboardView from '../views/dashboard/leaderboard/LeaderboardView.vue'
+import PrivacyView from '../views/legal/PrivacyView.vue'
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -46,6 +47,12 @@ const router = createRouter({
       name: 'leaderboard',
       component: LeaderboardView,
       meta: { layout: 'public', pageTitle: 'Adu Skor' },
+    },
+    {
+      path: '/privacy',
+      name: 'privacy',
+      component: PrivacyView,
+      meta: { layout: 'public', pageTitle: 'Kebijakan Privasi' },
     },
     {
       path: '/dashboard',
@@ -137,8 +144,18 @@ router.beforeEach(async (to) => {
   const isAdminRoute = Boolean(to.meta.requiresSuperAdmin) || to.path === '/admin' || to.path.startsWith('/admin/')
   const needsAuth = Boolean(to.meta.requiresAuth) || isAdminRoute
 
-  // Reuse cached user profile across navigation; backend APIs still enforce HttpOnly cookie + role on every request.
-  await loadCurrentUser()
+  // After Google OAuth redirect, force-refresh user profile so stale localStorage cache is replaced.
+  const isGoogleReturn = to.query.auth === 'google'
+  await loadCurrentUser(isGoogleReturn)
+
+  if (isGoogleReturn) {
+    const { auth: _ignored, ...restQuery } = to.query
+    if (needsAuth && !currentUser.value) {
+      setViewMode('user')
+      return { name: 'login', query: { next: to.path }, replace: true }
+    }
+    return { path: to.path, query: restQuery, replace: true }
+  }
 
   if (needsAuth && !currentUser.value) {
     setViewMode('user')

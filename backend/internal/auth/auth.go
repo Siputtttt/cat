@@ -55,6 +55,7 @@ type User struct {
 	ID                    string     `json:"id"`
 	Name                  string     `json:"name"`
 	Email                 string     `json:"email"`
+	AvatarURL             *string    `json:"avatar_url"`
 	RoleID                uint8      `json:"role_id"`
 	Role                  string     `json:"role"`
 	OnboardingCompletedAt *time.Time `json:"onboarding_completed_at"`

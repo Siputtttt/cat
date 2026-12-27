@@ -10,6 +10,7 @@ export interface User {
   id: string
   name: string
   email: string
+  avatar_url?: string | null
   role_id: number
   role: UserRole
   onboarding_completed_at: string | null

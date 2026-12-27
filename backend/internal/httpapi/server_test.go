@@ -145,6 +145,72 @@ func (f *fakeStore) GetUserByEmail(_ context.Context, email string) (store.UserR
 	return u, nil
 }
 
+func (f *fakeStore) FindOrCreateGoogleUser(_ context.Context, googleID, name, email, avatarURL string) (auth.User, bool, error) {
+	var avatarPtr *string
+	if strings.HasPrefix(strings.TrimSpace(avatarURL), "https://") {
+		a := strings.TrimSpace(avatarURL)
+		avatarPtr = &a
+	}
+	for _, u := range f.usersByEmail {
+		if u.GoogleID != "" && u.GoogleID == googleID {
+			if avatarPtr != nil {
+				u.AvatarURL = avatarPtr
+				f.usersByEmail[u.Email] = u
+			}
+			return auth.User{
+				ID:                    u.ID,
+				Name:                  u.Name,
+				Email:                 u.Email,
+				AvatarURL:             u.AvatarURL,
+				RoleID:                u.RoleID,
+				Role:                  u.Role,
+				OnboardingCompletedAt: u.OnboardingCompletedAt,
+				CreatedAt:             u.CreatedAt,
+			}, false, nil
+		}
+	}
+	if u, ok := f.usersByEmail[email]; ok {
+		if u.GoogleID != "" && u.GoogleID != googleID {
+			return auth.User{}, false, store.ErrConflict
+		}
+		u.GoogleID = googleID
+		if avatarPtr != nil {
+			u.AvatarURL = avatarPtr
+		}
+		f.usersByEmail[email] = u
+		return auth.User{
+			ID:                    u.ID,
+			Name:                  u.Name,
+			Email:                 u.Email,
+			AvatarURL:             u.AvatarURL,
+			RoleID:                u.RoleID,
+			Role:                  u.Role,
+			OnboardingCompletedAt: u.OnboardingCompletedAt,
+			CreatedAt:             u.CreatedAt,
+		}, false, nil
+	}
+	u := store.UserRow{
+		ID:        "u-google-" + strconv.Itoa(len(f.usersByEmail)+1),
+		Name:      name,
+		Email:     email,
+		GoogleID:  googleID,
+		AvatarURL: avatarPtr,
+		RoleID:    auth.RoleIDUser,
+		Role:      auth.RoleUser,
+		CreatedAt: config.Now(),
+	}
+	f.usersByEmail[email] = u
+	return auth.User{
+		ID:        u.ID,
+		Name:      u.Name,
+		Email:     u.Email,
+		AvatarURL: u.AvatarURL,
+		RoleID:    u.RoleID,
+		Role:      u.Role,
+		CreatedAt: u.CreatedAt,
+	}, true, nil
+}
+
 func (f *fakeStore) CreateAuthSession(_ context.Context, tokenHash, userID string, _ time.Time) error {
 	for _, u := range f.usersByEmail {
 		if u.ID == userID {

@@ -585,6 +585,7 @@ onBeforeUnmount(() => {
         <span>Simulasi CAT SKD CPNS Gratis · TWK / TIU / TKP</span>
         <div class="foot-links">
           <RouterLink to="/leaderboard">Adu Skor</RouterLink>
+          <RouterLink to="/privacy">Kebijakan Privasi</RouterLink>
           <RouterLink :to="currentUser ? '/dashboard' : '/login'">{{ currentUser ? 'Dashboard' : 'Masuk' }}</RouterLink>
         </div>
       </div>
