@@ -66,7 +66,11 @@ func (s *MySQLStore) ListAdminQuestions(ctx context.Context, filter AdminQuestio
 		return AdminQuestionsResponse{}, err
 	}
 
-	summary, err := s.getQuestionQuotaSummary(ctx)
+	summaryUserID := ""
+	if !includeCreators {
+		summaryUserID = strings.TrimSpace(filter.UserID)
+	}
+	summary, err := s.getQuestionQuotaSummary(ctx, summaryUserID)
 	if err != nil {
 		return AdminQuestionsResponse{}, err
 	}
@@ -120,7 +124,7 @@ func (s *MySQLStore) ListAdminQuestions(ctx context.Context, filter AdminQuestio
 	return resp, nil
 }
 
-func (s *MySQLStore) getQuestionQuotaSummary(ctx context.Context) ([]QuestionCategoryQuota, error) {
+func (s *MySQLStore) getQuestionQuotaSummary(ctx context.Context, userID string) ([]QuestionCategoryQuota, error) {
 	cfg, err := s.GetSKDConfig(ctx, defaultConfigCode)
 	if err != nil {
 		return nil, err
@@ -138,15 +142,28 @@ func (s *MySQLStore) getQuestionQuotaSummary(ctx context.Context) ([]QuestionCat
 	activeCounts := map[string]int{}
 	pendingCounts := map[string]int{}
 	revisionCounts := map[string]int{}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT category,
-		       SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) AS active_count,
-		       SUM(CASE WHEN is_active = 0 THEN 1 ELSE 0 END) AS pending_count,
-		       SUM(CASE WHEN is_active = 2 THEN 1 ELSE 0 END) AS revision_count
-		FROM questions
-		WHERE deleted_at IS NULL
-		GROUP BY category
-	`)
+	var rows *sql.Rows
+	if userID != "" {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT category,
+			       SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) AS active_count,
+			       SUM(CASE WHEN is_active = 0 THEN 1 ELSE 0 END) AS pending_count,
+			       SUM(CASE WHEN is_active = 2 THEN 1 ELSE 0 END) AS revision_count
+			FROM questions
+			WHERE user_id = ? AND deleted_at IS NULL
+			GROUP BY category
+		`, userID)
+	} else {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT category,
+			       SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) AS active_count,
+			       SUM(CASE WHEN is_active = 0 THEN 1 ELSE 0 END) AS pending_count,
+			       SUM(CASE WHEN is_active = 2 THEN 1 ELSE 0 END) AS revision_count
+			FROM questions
+			WHERE deleted_at IS NULL
+			GROUP BY category
+		`)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -463,7 +480,7 @@ func (s *MySQLStore) listQuestionCreators(ctx context.Context) ([]QuestionCreato
 		SELECT u.id, u.name, r.code
 		FROM users u
 		JOIN roles r ON r.id = u.role_id
-		WHERE r.code IN ('superadmin', 'admin')
+		WHERE r.code = 'superadmin'
 		   OR EXISTS (SELECT 1 FROM questions q WHERE q.user_id = u.id AND q.deleted_at IS NULL)
 		ORDER BY r.id ASC, u.name ASC
 	`)

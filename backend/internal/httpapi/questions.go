@@ -96,7 +96,18 @@ func (s *apiServer) handleAdminCreateQuestion(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	q, errMsg := validateAndNormalizeQuestionRequest(req.ID, req)
+	rawID := strings.TrimSpace(req.ID)
+	if rawID == "" {
+		generatedID, err := auth.NewID()
+		if err != nil {
+			s.logger.Error("failed generating question id", "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternal, "Gagal membuat ID soal.")
+			return
+		}
+		rawID = generatedID
+	}
+
+	q, errMsg := validateAndNormalizeQuestionRequest(rawID, req)
 	if errMsg != "" {
 		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, errMsg)
 		return
@@ -123,7 +134,7 @@ func (s *apiServer) handleAdminCreateQuestion(w http.ResponseWriter, r *http.Req
 			status = *req.IsActive
 		}
 	} else if req.IsActive != nil && *req.IsActive != domain.QuestionStatusPending {
-		writeError(w, http.StatusForbidden, ErrCodeForbidden, "Soal baru dari admin harus menunggu pengecekan superadmin.")
+		writeError(w, http.StatusForbidden, ErrCodeForbidden, "Soal baru dari pengguna harus menunggu pengecekan superadmin.")
 		return
 	} else {
 		reviewNote = nil

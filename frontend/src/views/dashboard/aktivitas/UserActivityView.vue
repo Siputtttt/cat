@@ -25,7 +25,6 @@ const RANGE_OPTIONS: { value: TrafficRange; label: string }[] = [
 const ROLE_FILTERS: { value: 'all' | UserRole; label: string }[] = [
   { value: 'all', label: 'Semua Role' },
   { value: 'user', label: 'User' },
-  { value: 'admin', label: 'Admin' },
   { value: 'superadmin', label: 'Super Admin' },
 ]
 
@@ -161,9 +160,7 @@ function initials(name: string): string {
 }
 
 function roleLabel(role: UserRole): string {
-  if (role === 'superadmin') return 'Super Admin'
-  if (role === 'admin') return 'Admin'
-  return 'User'
+  return role === 'superadmin' ? 'Super Admin' : 'User'
 }
 
 function alertReason(alert: TrafficAlertEntry): string {

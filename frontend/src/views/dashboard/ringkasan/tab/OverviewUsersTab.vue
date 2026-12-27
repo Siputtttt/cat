@@ -13,9 +13,7 @@ function initialsOf(name: string): string {
 }
 
 function roleClass(role: string): string {
-  if (role === 'superadmin') return 'role-superadmin'
-  if (role === 'admin') return 'role-admin'
-  return 'role-user'
+  return role === 'superadmin' ? 'role-superadmin' : 'role-user'
 }
 </script>
 
@@ -252,11 +250,6 @@ tbody tr:hover {
 .role-superadmin {
   background: var(--accent-soft);
   color: var(--accent);
-}
-
-.role-admin {
-  background: color-mix(in srgb, var(--status-flagged) 14%, transparent);
-  color: var(--status-flagged);
 }
 
 .role-user {

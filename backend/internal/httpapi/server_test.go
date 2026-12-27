@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -29,9 +30,12 @@ type fakeStore struct {
 	activeDetail  store.SessionDetail
 	saveErr       error
 	leaderboard   store.LeaderboardResponse
-	lastAdminRng  string
-	questions     map[string]store.AdminQuestionEntry
+	lastLBPkg        string
+	lastAdminRng     string
+	lastCreateParams store.CreateSessionParams
+	questions        map[string]store.AdminQuestionEntry
 	packages      map[string]store.QuestionPackageEntry
+	skdConfig     store.SKDConfig
 }
 
 func newFakeStore() *fakeStore {
@@ -40,6 +44,18 @@ func newFakeStore() *fakeStore {
 		sessionsByTok: make(map[string]auth.User),
 		questions:     make(map[string]store.AdminQuestionEntry),
 		packages:      make(map[string]store.QuestionPackageEntry),
+		skdConfig: store.SKDConfig{
+			Code:            "umum",
+			Formation:       "Umum",
+			DurationMinutes: 100,
+			TotalQuestions:  110,
+			TotalMaxScore:   550,
+			Subtests: []store.SubtestConfig{
+				{Code: "TWK", Name: "Tes Wawasan Kebangsaan", QuestionCount: 30, MaxScore: 150, PassingGrade: 65, ScoringRule: "Benar +5, Salah/Kosong 0"},
+				{Code: "TIU", Name: "Tes Intelegensia Umum", QuestionCount: 35, MaxScore: 175, PassingGrade: 80, ScoringRule: "Benar +5, Salah/Kosong 0"},
+				{Code: "TKP", Name: "Tes Karakteristik Pribadi", QuestionCount: 45, MaxScore: 225, PassingGrade: 166, ScoringRule: "Skala 1–5, Kosong 0"},
+			},
+		},
 		activeDetail: store.SessionDetail{
 			Session: store.SessionSummary{
 				ID:             "sess-1",
@@ -74,18 +90,41 @@ func newFakeStore() *fakeStore {
 func (f *fakeStore) Ping(context.Context) error { return f.pingErr }
 
 func (f *fakeStore) GetSKDConfig(context.Context, string) (store.SKDConfig, error) {
-	return store.SKDConfig{
-		Code:            "umum",
-		Formation:       "Umum",
-		DurationMinutes: 100,
-		TotalQuestions:  110,
-		TotalMaxScore:   550,
+	return f.skdConfig, nil
+}
+
+func (f *fakeStore) UpdateSKDConfig(_ context.Context, code string, in store.SKDConfigUpdate) (store.SKDConfig, error) {
+	if code == "" {
+		code = "umum"
+	}
+	var activeID, activeTitle *string
+	if in.ActivePackageID != nil && *in.ActivePackageID != "" {
+		pkg, ok := f.packages[*in.ActivePackageID]
+		if !ok || pkg.IsActive != domain.QuestionStatusActive {
+			return store.SKDConfig{}, store.ErrInvalidInput
+		}
+		id := pkg.ID
+		title := pkg.Title
+		activeID = &id
+		activeTitle = &title
+	}
+	now := config.Now()
+	f.skdConfig = store.SKDConfig{
+		Code:               code,
+		Formation:          in.Formation,
+		DurationMinutes:    in.DurationMinutes,
+		TotalQuestions:     in.TWKCount + in.TIUCount + in.TKPCount,
+		TotalMaxScore:      (in.TWKCount + in.TIUCount + in.TKPCount) * 5,
+		ActivePackageID:    activeID,
+		ActivePackageTitle: activeTitle,
+		UpdatedAt:          &now,
 		Subtests: []store.SubtestConfig{
-			{Code: "TWK", QuestionCount: 30, MaxScore: 150, PassingGrade: 65},
-			{Code: "TIU", QuestionCount: 35, MaxScore: 175, PassingGrade: 80},
-			{Code: "TKP", QuestionCount: 45, MaxScore: 225, PassingGrade: 166},
+			{Code: "TWK", Name: "Tes Wawasan Kebangsaan", QuestionCount: in.TWKCount, MaxScore: in.TWKCount * 5, PassingGrade: in.TWKPG, ScoringRule: "Benar +5, Salah/Kosong 0"},
+			{Code: "TIU", Name: "Tes Intelegensia Umum", QuestionCount: in.TIUCount, MaxScore: in.TIUCount * 5, PassingGrade: in.TIUPG, ScoringRule: "Benar +5, Salah/Kosong 0"},
+			{Code: "TKP", Name: "Tes Karakteristik Pribadi", QuestionCount: in.TKPCount, MaxScore: in.TKPCount * 5, PassingGrade: in.TKPPG, ScoringRule: "Skala 1–5, Kosong 0"},
 		},
-	}, nil
+	}
+	return f.skdConfig, nil
 }
 
 func (f *fakeStore) CreateUser(_ context.Context, name, email, hash string) (auth.User, error) {
@@ -129,8 +168,51 @@ func (f *fakeStore) DeleteAuthSession(_ context.Context, tokenHash string) error
 	return nil
 }
 
-func (f *fakeStore) CreateExamSession(context.Context, store.CreateSessionParams) (store.SessionSummary, error) {
+func (f *fakeStore) CreateExamSession(_ context.Context, p store.CreateSessionParams) (store.SessionSummary, error) {
+	f.lastCreateParams = p
+	if p.Mode == domain.ModePractice && strings.TrimSpace(p.PackageID) != "" {
+		return store.SessionSummary{}, store.ErrInvalidInput
+	}
+	if p.Mode == domain.ModeTryoutSKD && strings.TrimSpace(p.PackageID) != "" {
+		pkg, ok := f.packages[p.PackageID]
+		if !ok || pkg.IsActive != domain.QuestionStatusActive {
+			return store.SessionSummary{}, store.ErrNotFound
+		}
+		s := f.activeDetail.Session
+		id := pkg.ID
+		s.PackageID = &id
+		s.Title = "Tryout SKD: " + pkg.Title
+		s.DurationMinutes = pkg.DurationMinutes
+		return s, nil
+	}
 	return f.activeDetail.Session, nil
+}
+
+func (f *fakeStore) ListApprovedPackages(context.Context) ([]store.PublicQuestionPackageEntry, error) {
+	out := make([]store.PublicQuestionPackageEntry, 0)
+	for _, pkg := range f.packages {
+		if pkg.IsActive != domain.QuestionStatusActive {
+			continue
+		}
+		creator := "Sistem"
+		if pkg.CreatorName != nil && strings.TrimSpace(*pkg.CreatorName) != "" {
+			creator = strings.TrimSpace(*pkg.CreatorName)
+		}
+		out = append(out, store.PublicQuestionPackageEntry{
+			ID:              pkg.ID,
+			Title:           pkg.Title,
+			Description:     pkg.Description,
+			DurationMinutes: pkg.DurationMinutes,
+			TWKCount:        pkg.TWKCount,
+			TIUCount:        pkg.TIUCount,
+			TKPCount:        pkg.TKPCount,
+			TotalQuestions:  pkg.TotalQuestions,
+			CreatorName:     creator,
+			IsActiveTryout:  f.skdConfig.ActivePackageID != nil && *f.skdConfig.ActivePackageID == pkg.ID,
+			CreatedAt:       pkg.CreatedAt,
+		})
+	}
+	return out, nil
 }
 
 func (f *fakeStore) ListUserSessions(context.Context, string, int) ([]store.SessionSummary, error) {
@@ -152,16 +234,16 @@ func (f *fakeStore) SubmitSession(context.Context, string, string) (store.Sessio
 	return s, nil
 }
 
-func (f *fakeStore) GetLeaderboard(context.Context, string, int, string) (store.LeaderboardResponse, error) {
+func (f *fakeStore) GetLeaderboard(_ context.Context, _ string, packageFilter string, _ int, _ string) (store.LeaderboardResponse, error) {
+	f.lastLBPkg = packageFilter
 	return f.leaderboard, nil
 }
 
 func (f *fakeStore) GetAdminOverview(_ context.Context, rangeKey string) (store.AdminOverview, error) {
 	f.lastAdminRng = rangeKey
 	return store.AdminOverview{
-		TotalUsers:       11,
+		TotalUsers:       10,
 		SuperAdminCount:  1,
-		AdminCount:       1,
 		RegularUserCount: 9,
 		TotalQuestions:   110,
 		ActiveSessions:   2,
@@ -298,8 +380,7 @@ func (f *fakeStore) ListAdminQuestions(_ context.Context, filter store.AdminQues
 	}
 	if includeCreators {
 		resp.Creators = []store.QuestionCreatorOption{
-			{ID: "a-1", Name: "Admin Satu", Role: auth.RoleAdmin},
-			{ID: "a-2", Name: "Admin Dua", Role: auth.RoleAdmin},
+			{ID: "sa-1", Name: "Super Admin", Role: auth.RoleSuperAdmin},
 		}
 	}
 	return resp, nil
@@ -458,7 +539,7 @@ func (f *fakeStore) ListQuestionPackages(_ context.Context, filter store.Questio
 		},
 	}
 	if isSuperAdmin {
-		resp.Creators = []store.QuestionCreatorOption{{ID: "a-1", Name: "Admin Satu", Role: auth.RoleAdmin}}
+		resp.Creators = []store.QuestionCreatorOption{{ID: "sa-1", Name: "Super Admin", Role: auth.RoleSuperAdmin}}
 	}
 	return resp, nil
 }
@@ -506,9 +587,23 @@ func (f *fakeStore) CreateQuestionPackage(_ context.Context, input store.Questio
 	if counts["TWK"] != 30 || counts["TIU"] != 35 || counts["TKP"] != 45 {
 		return store.QuestionPackageEntry{}, &store.PackageValidationError{Message: "Komposisi paket belum sesuai standar SKD."}
 	}
+	status := domain.QuestionStatusPending
+	if isSuperAdmin {
+		status = domain.QuestionStatusActive
+		if input.IsActive != nil {
+			status = *input.IsActive
+		}
+	} else if input.IsActive != nil && *input.IsActive != domain.QuestionStatusPending {
+		return store.QuestionPackageEntry{}, store.ErrForbidden
+	}
+	var note *string
+	if status == domain.QuestionStatusRevision && input.ReviewNote != nil && strings.TrimSpace(*input.ReviewNote) != "" {
+		v := strings.TrimSpace(*input.ReviewNote)
+		note = &v
+	}
 	uid := actorUserID
 	entry := store.QuestionPackageEntry{
-		ID:              "pkg-1",
+		ID:              "pkg-new",
 		UserID:          &uid,
 		Title:           input.Title,
 		Description:     input.Description,
@@ -518,7 +613,8 @@ func (f *fakeStore) CreateQuestionPackage(_ context.Context, input store.Questio
 		TIUCount:        counts["TIU"],
 		TKPCount:        counts["TKP"],
 		TotalQuestions:  110,
-		IsActive:        input.IsActive == nil || *input.IsActive,
+		IsActive:        status,
+		ReviewNote:      note,
 		CreatedAt:       config.Now(),
 	}
 	f.packages[entry.ID] = entry
@@ -533,19 +629,50 @@ func (f *fakeStore) UpdateQuestionPackage(_ context.Context, id string, input st
 	if !isSuperAdmin && (p.UserID == nil || *p.UserID != actorUserID) {
 		return store.QuestionPackageEntry{}, store.ErrForbidden
 	}
+	if !isSuperAdmin && input.IsActive != nil && *input.IsActive != domain.QuestionStatusPending {
+		return store.QuestionPackageEntry{}, store.ErrForbidden
+	}
+	if f.skdConfig.ActivePackageID != nil && *f.skdConfig.ActivePackageID == id && input.IsActive != nil && *input.IsActive != domain.QuestionStatusActive {
+		return store.QuestionPackageEntry{}, store.ErrPackageInUse
+	}
 	p.Title = input.Title
+	p.Description = input.Description
+	p.DurationMinutes = input.DurationMinutes
+	if !isSuperAdmin {
+		p.IsActive = domain.QuestionStatusPending
+		p.ReviewNote = nil
+	} else {
+		if input.IsActive != nil {
+			p.IsActive = *input.IsActive
+		}
+		if p.IsActive == domain.QuestionStatusRevision {
+			if input.ReviewNote != nil {
+				trimmed := strings.TrimSpace(*input.ReviewNote)
+				if trimmed == "" {
+					p.ReviewNote = nil
+				} else {
+					p.ReviewNote = &trimmed
+				}
+			}
+		} else {
+			p.ReviewNote = nil
+		}
+	}
 	f.packages[id] = p
 	return p, nil
 }
 
-func (f *fakeStore) SetQuestionPackageActive(_ context.Context, id string, isActive bool, actorUserID string, isSuperAdmin bool) (store.QuestionPackageEntry, error) {
-	if _, err := f.BulkSetQuestionPackagesActive(context.Background(), []string{id}, isActive, actorUserID, isSuperAdmin); err != nil {
+func (f *fakeStore) SetQuestionPackageStatus(_ context.Context, id string, status int, reviewNote *string, actorUserID string, isSuperAdmin bool) (store.QuestionPackageEntry, error) {
+	if _, err := f.BulkSetQuestionPackagesStatus(context.Background(), []string{id}, status, reviewNote, actorUserID, isSuperAdmin); err != nil {
 		return store.QuestionPackageEntry{}, err
 	}
 	return f.packages[id], nil
 }
 
-func (f *fakeStore) BulkSetQuestionPackagesActive(_ context.Context, ids []string, isActive bool, actorUserID string, isSuperAdmin bool) (int, error) {
+func (f *fakeStore) BulkSetQuestionPackagesStatus(_ context.Context, ids []string, status int, reviewNote *string, actorUserID string, isSuperAdmin bool) (int, error) {
+	if !isSuperAdmin && status != domain.QuestionStatusPending {
+		return 0, store.ErrForbidden
+	}
 	for _, id := range ids {
 		p, ok := f.packages[id]
 		if !ok {
@@ -554,10 +681,19 @@ func (f *fakeStore) BulkSetQuestionPackagesActive(_ context.Context, ids []strin
 		if !isSuperAdmin && (p.UserID == nil || *p.UserID != actorUserID) {
 			return 0, store.ErrForbidden
 		}
+		if status != domain.QuestionStatusActive && f.skdConfig.ActivePackageID != nil && *f.skdConfig.ActivePackageID == id {
+			return 0, store.ErrPackageInUse
+		}
+	}
+	var note *string
+	if status == domain.QuestionStatusRevision && reviewNote != nil && strings.TrimSpace(*reviewNote) != "" {
+		v := strings.TrimSpace(*reviewNote)
+		note = &v
 	}
 	for _, id := range ids {
 		p := f.packages[id]
-		p.IsActive = isActive
+		p.IsActive = status
+		p.ReviewNote = note
 		f.packages[id] = p
 	}
 	return len(ids), nil
@@ -571,6 +707,9 @@ func (f *fakeStore) BulkSoftDeleteQuestionPackages(_ context.Context, ids []stri
 		}
 		if !isSuperAdmin && (p.UserID == nil || *p.UserID != actorUserID) {
 			return 0, store.ErrForbidden
+		}
+		if f.skdConfig.ActivePackageID != nil && *f.skdConfig.ActivePackageID == id {
+			return 0, store.ErrPackageInUse
 		}
 	}
 	for _, id := range ids {
@@ -707,11 +846,9 @@ func TestLeaderboardPublicAndNoEmailLeak(t *testing.T) {
 func TestAdminOverviewRoleAuthorization(t *testing.T) {
 	fs := newFakeStore()
 	userTokHash := auth.HashToken("user-token")
-	adminTokHash := auth.HashToken("admin-token")
 	superAdminTokHash := auth.HashToken("superadmin-token")
-	fs.sessionsByTok[userTokHash] = auth.User{ID: "u-1", Name: "Peserta", Email: "user@example.com", Role: auth.RoleUser}
-	fs.sessionsByTok[adminTokHash] = auth.User{ID: "a-1", Name: "Admin", Email: "admin@example.com", Role: auth.RoleAdmin}
-	fs.sessionsByTok[superAdminTokHash] = auth.User{ID: "sa-1", Name: "Super Admin", Email: "superadmin@example.com", Role: auth.RoleSuperAdmin}
+	fs.sessionsByTok[userTokHash] = auth.User{ID: "u-1", Name: "Peserta", Email: "user@example.com", RoleID: auth.RoleIDUser, Role: auth.RoleUser}
+	fs.sessionsByTok[superAdminTokHash] = auth.User{ID: "sa-1", Name: "Super Admin", Email: "superadmin@example.com", RoleID: auth.RoleIDSuperAdmin, Role: auth.RoleSuperAdmin}
 
 	handler := newTestHandler(fs)
 
@@ -723,7 +860,7 @@ func TestAdminOverviewRoleAuthorization(t *testing.T) {
 		t.Fatalf("expected 401 unauthenticated, got %d", unauthRec.Code)
 	}
 
-	// Regular user -> 403 on all /api/admin paths (including root and unknown subpaths)
+	// Regular user -> 403 on superadmin-only /api/admin paths (root, overview, users)
 	for _, adminPath := range []string{"/api/admin", "/api/admin/overview", "/api/admin/users"} {
 		userReq := httptest.NewRequest(http.MethodGet, adminPath, nil)
 		userReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "user-token"})
@@ -734,20 +871,13 @@ func TestAdminOverviewRoleAuthorization(t *testing.T) {
 		}
 	}
 
-	// Admin -> 403 on superadmin-only monitoring overview, but passes admin root gate (404 not found).
-	adminReq := httptest.NewRequest(http.MethodGet, "/api/admin/overview", nil)
-	adminReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "admin-token"})
-	adminRec := httptest.NewRecorder()
-	handler.ServeHTTP(adminRec, adminReq)
-	if adminRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for admin on /api/admin/overview, got %d", adminRec.Code)
-	}
-	adminRootReq := httptest.NewRequest(http.MethodGet, "/api/admin", nil)
-	adminRootReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "admin-token"})
-	adminRootRec := httptest.NewRecorder()
-	handler.ServeHTTP(adminRootRec, adminRootReq)
-	if adminRootRec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 for admin on /api/admin root, got %d", adminRootRec.Code)
+	// Superadmin passes admin root gate (404 not found).
+	saRootReq := httptest.NewRequest(http.MethodGet, "/api/admin", nil)
+	saRootReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "superadmin-token"})
+	saRootRec := httptest.NewRecorder()
+	handler.ServeHTTP(saRootRec, saRootReq)
+	if saRootRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for superadmin on /api/admin root, got %d", saRootRec.Code)
 	}
 
 	// Superadmin -> 200 with explicit range
@@ -770,7 +900,7 @@ func TestAdminOverviewRoleAuthorization(t *testing.T) {
 		t.Fatalf("expected success envelope with message, got: %+v", env)
 	}
 	ov := env.Data
-	if ov.SuperAdminCount != 1 || ov.AdminCount != 1 || ov.RegularUserCount != 9 {
+	if ov.SuperAdminCount != 1 || ov.RegularUserCount != 9 {
 		t.Fatalf("unexpected overview payload: %+v", ov)
 	}
 	if ov.Range != store.TrafficRange7d || fs.lastAdminRng != store.TrafficRange7d {
@@ -933,25 +1063,33 @@ func TestRegisterAssignsUserRoleAndRejectsClientRoleField(t *testing.T) {
 func TestAdminUsersCRUDAndAuthorization(t *testing.T) {
 	fs := newFakeStore()
 	fs.sessionsByTok[auth.HashToken("user-tok")] = auth.User{ID: "u-1", Name: "User", Email: "u@example.com", RoleID: auth.RoleIDUser, Role: auth.RoleUser}
-	fs.sessionsByTok[auth.HashToken("admin-tok")] = auth.User{ID: "a-1", Name: "Admin", Email: "a@example.com", RoleID: auth.RoleIDAdmin, Role: auth.RoleAdmin}
 	fs.sessionsByTok[auth.HashToken("sa-tok")] = auth.User{ID: "sa-1", Name: "Super", Email: "sa@example.com", RoleID: auth.RoleIDSuperAdmin, Role: auth.RoleSuperAdmin}
 	fs.usersByEmail["sa@example.com"] = store.UserRow{ID: "sa-1", Name: "Super", Email: "sa@example.com", RoleID: auth.RoleIDSuperAdmin, Role: auth.RoleSuperAdmin}
 
 	handler := newTestHandler(fs)
 
-	// Regular user and admin are forbidden from listing users.
-	for _, tok := range []string{"user-tok", "admin-tok"} {
-		req := httptest.NewRequest(http.MethodGet, "/api/admin/users", nil)
-		req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: tok})
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		if rec.Code != http.StatusForbidden {
-			t.Fatalf("expected 403 for token %s, got %d", tok, rec.Code)
-		}
+	// Regular user is forbidden from listing users.
+	req := httptest.NewRequest(http.MethodGet, "/api/admin/users", nil)
+	req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "user-tok"})
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for user token, got %d", rec.Code)
 	}
 
-	// Superadmin creates a new admin user.
-	createBody := []byte(`{"name":"Editor Soal","email":"editor@example.com","role":"admin","password":"password123"}`)
+	// Removed 'admin' role must be rejected with 400.
+	legacyBody := []byte(`{"name":"Legacy Admin","email":"legacy@example.com","role":"admin","password":"password123"}`)
+	legacyReq := httptest.NewRequest(http.MethodPost, "/api/admin/users", bytes.NewReader(legacyBody))
+	legacyReq.Header.Set("Content-Type", "application/json")
+	legacyReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sa-tok"})
+	legacyRec := httptest.NewRecorder()
+	handler.ServeHTTP(legacyRec, legacyReq)
+	if legacyRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for removed admin role, got %d: %s", legacyRec.Code, legacyRec.Body.String())
+	}
+
+	// Superadmin creates a new user account.
+	createBody := []byte(`{"name":"Peserta Baru","email":"peserta@example.com","role":"user","password":"password123"}`)
 	createReq := httptest.NewRequest(http.MethodPost, "/api/admin/users", bytes.NewReader(createBody))
 	createReq.Header.Set("Content-Type", "application/json")
 	createReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sa-tok"})
@@ -997,8 +1135,8 @@ func TestAdminUsersCRUDAndAuthorization(t *testing.T) {
 		t.Fatalf("expected 409 deleting self, got %d", delSelfRec.Code)
 	}
 
-	// Superadmin updates newly created user.
-	updBody := []byte(`{"name":"Editor Baru","email":"editor@example.com","role":"user"}`)
+	// Superadmin updates newly created user to superadmin.
+	updBody := []byte(`{"name":"Pengelola Baru","email":"peserta@example.com","role":"superadmin"}`)
 	updReq := httptest.NewRequest(http.MethodPatch, "/api/admin/users/u-new", bytes.NewReader(updBody))
 	updReq.Header.Set("Content-Type", "application/json")
 	updReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sa-tok"})
@@ -1021,8 +1159,6 @@ func TestAdminUsersCRUDAndAuthorization(t *testing.T) {
 func TestAdminQuestionsCRUDAndRoleScoping(t *testing.T) {
 	fs := newFakeStore()
 	fs.sessionsByTok[auth.HashToken("u-tok")] = auth.User{ID: "u-1", Name: "User", RoleID: auth.RoleIDUser, Role: auth.RoleUser}
-	fs.sessionsByTok[auth.HashToken("a1-tok")] = auth.User{ID: "a-1", Name: "Admin Satu", RoleID: auth.RoleIDAdmin, Role: auth.RoleAdmin}
-	fs.sessionsByTok[auth.HashToken("a2-tok")] = auth.User{ID: "a-2", Name: "Admin Dua", RoleID: auth.RoleIDAdmin, Role: auth.RoleAdmin}
 	fs.sessionsByTok[auth.HashToken("sa-tok")] = auth.User{ID: "sa-1", Name: "Super", RoleID: auth.RoleIDSuperAdmin, Role: auth.RoleSuperAdmin}
 
 	// Pre-seed one question without owner (user_id == nil).
@@ -1040,110 +1176,105 @@ func TestAdminQuestionsCRUDAndRoleScoping(t *testing.T) {
 
 	handler := newTestHandler(fs)
 
-	// Unauthenticated -> 401; regular user -> 403.
+	// Unauthenticated -> 401.
 	unauthRec := httptest.NewRecorder()
 	handler.ServeHTTP(unauthRec, httptest.NewRequest(http.MethodGet, "/api/admin/questions", nil))
 	if unauthRec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", unauthRec.Code)
 	}
-	userReq := httptest.NewRequest(http.MethodGet, "/api/admin/questions", nil)
-	userReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "u-tok"})
-	userRec := httptest.NewRecorder()
-	handler.ServeHTTP(userRec, userReq)
-	if userRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for regular user, got %d", userRec.Code)
+
+	// Regular user CANNOT self-activate a question (is_active=1 -> 403).
+	userActBody := `{"id":"twk-u-bad","category":"TWK","topic":"NKRI","difficulty":"easy","prompt":"Bentuk negara Indonesia menurut UUD 1945 adalah?","explanation":"Pasal 1 ayat 1 UUD 1945 menyatakan Indonesia negara kesatuan.","is_active":1,"options":[{"key":"A","text":"Kesatuan","score":5},{"key":"B","text":"Serikat","score":0},{"key":"C","text":"Federasi","score":0},{"key":"D","text":"Monarki","score":0},{"key":"E","text":"Konfederasi","score":0}]}`
+	userActReq := httptest.NewRequest(http.MethodPost, "/api/admin/questions", strings.NewReader(userActBody))
+	userActReq.Header.Set("Content-Type", "application/json")
+	userActReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "u-tok"})
+	userActRec := httptest.NewRecorder()
+	handler.ServeHTTP(userActRec, userActReq)
+	if userActRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when regular user sets is_active=1, got %d: %s", userActRec.Code, userActRec.Body.String())
+	}
+
+	// Regular user creates a valid TWK question -> forced to status 0 (Menunggu Cek Superadmin).
+	userQBody := `{"id":"twk-u-001","category":"TWK","topic":"NKRI","difficulty":"easy","prompt":"Bentuk negara Indonesia menurut UUD 1945 adalah?","explanation":"Pasal 1 ayat 1 UUD 1945 menyatakan Indonesia negara kesatuan.","options":[{"key":"A","text":"Kesatuan","score":5},{"key":"B","text":"Serikat","score":0},{"key":"C","text":"Federasi","score":0},{"key":"D","text":"Monarki","score":0},{"key":"E","text":"Konfederasi","score":0}]}`
+	userCreateReq := httptest.NewRequest(http.MethodPost, "/api/admin/questions", strings.NewReader(userQBody))
+	userCreateReq.Header.Set("Content-Type", "application/json")
+	userCreateReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "u-tok"})
+	userCreateRec := httptest.NewRecorder()
+	handler.ServeHTTP(userCreateRec, userCreateReq)
+	if userCreateRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for regular user create, got %d: %s", userCreateRec.Code, userCreateRec.Body.String())
+	}
+	if fs.questions["twk-u-001"].UserID == nil || *fs.questions["twk-u-001"].UserID != "u-1" {
+		t.Fatalf("expected creator user_id=u-1, got %v", fs.questions["twk-u-001"].UserID)
+	}
+	if fs.questions["twk-u-001"].IsActive != domain.QuestionStatusPending {
+		t.Fatalf("expected user-created question to default to status 0 (pending), got %d", fs.questions["twk-u-001"].IsActive)
+	}
+
+	// Regular user sees ONLY their own question (even if passing user_id=unassigned) and no creators list.
+	userListReq := httptest.NewRequest(http.MethodGet, "/api/admin/questions?user_id=unassigned", nil)
+	userListReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "u-tok"})
+	userListRec := httptest.NewRecorder()
+	handler.ServeHTTP(userListRec, userListReq)
+	if userListRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for regular user list, got %d", userListRec.Code)
+	}
+	var userListEnv struct {
+		Data store.AdminQuestionsResponse `json:"data"`
+	}
+	if err := json.Unmarshal(userListRec.Body.Bytes(), &userListEnv); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	if userListEnv.Data.Total != 1 || userListEnv.Data.Questions[0].ID != "twk-u-001" || len(userListEnv.Data.Creators) != 0 {
+		t.Fatalf("regular user must see only own question without creators, got %+v", userListEnv.Data)
+	}
+
+	// Regular user CANNOT delete or approve someone else's question (seed-001).
+	uDelOtherReq := httptest.NewRequest(http.MethodDelete, "/api/admin/questions/seed-001", nil)
+	uDelOtherReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "u-tok"})
+	uDelOtherRec := httptest.NewRecorder()
+	handler.ServeHTTP(uDelOtherRec, uDelOtherReq)
+	if uDelOtherRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when user deletes another question, got %d", uDelOtherRec.Code)
+	}
+	uApproveReq := httptest.NewRequest(http.MethodPatch, "/api/admin/questions/twk-u-001/status", strings.NewReader(`{"is_active":1}`))
+	uApproveReq.Header.Set("Content-Type", "application/json")
+	uApproveReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "u-tok"})
+	uApproveRec := httptest.NewRecorder()
+	handler.ServeHTTP(uApproveRec, uApproveReq)
+	if uApproveRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when user approves own question, got %d", uApproveRec.Code)
 	}
 
 	// Client trying to spoof user_id must be rejected (DisallowUnknownFields).
-	spoofBody := `{"id":"twk-spoof-1","user_id":"sa-1","category":"TWK","topic":"NKRI","difficulty":"easy","prompt":"Pertanyaan cukup panjang sekali.","explanation":"Pembahasan cukup panjang sekali.","options":[{"key":"A","text":"A","score":5},{"key":"B","text":"B","score":0},{"key":"C","text":"C","score":0},{"key":"D","text":"D","score":0},{"key":"E","text":"E","score":0}]}`
+	spoofBody := `{"id":"twk-spoof-1","user_id":"other","category":"TWK","topic":"NKRI","difficulty":"easy","prompt":"Pertanyaan cukup panjang sekali.","explanation":"Pembahasan cukup panjang sekali.","options":[{"key":"A","text":"A","score":5},{"key":"B","text":"B","score":0},{"key":"C","text":"C","score":0},{"key":"D","text":"D","score":0},{"key":"E","text":"E","score":0}]}`
 	spoofReq := httptest.NewRequest(http.MethodPost, "/api/admin/questions", strings.NewReader(spoofBody))
 	spoofReq.Header.Set("Content-Type", "application/json")
-	spoofReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "a1-tok"})
+	spoofReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sa-tok"})
 	spoofRec := httptest.NewRecorder()
 	handler.ServeHTTP(spoofRec, spoofReq)
 	if spoofRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 when client sends user_id, got %d: %s", spoofRec.Code, spoofRec.Body.String())
 	}
 
-	// Admin 1 creates a valid TWK question -> user_id automatically set to "a-1" and status defaults to 0 (pending review).
-	a1Body := `{"id":"twk-a1-001","category":"TWK","topic":"NKRI","difficulty":"medium","prompt":"Bentuk negara Indonesia menurut UUD 1945 adalah?","explanation":"Pasal 1 ayat 1 UUD 1945 menyatakan Indonesia negara kesatuan berbentuk republik.","options":[{"key":"A","text":"Kesatuan","score":5},{"key":"B","text":"Serikat","score":0},{"key":"C","text":"Federasi","score":0},{"key":"D","text":"Monarki","score":0},{"key":"E","text":"Konfederasi","score":0}]}`
-	a1Req := httptest.NewRequest(http.MethodPost, "/api/admin/questions", strings.NewReader(a1Body))
-	a1Req.Header.Set("Content-Type", "application/json")
-	a1Req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "a1-tok"})
-	a1Rec := httptest.NewRecorder()
-	handler.ServeHTTP(a1Rec, a1Req)
-	if a1Rec.Code != http.StatusCreated {
-		t.Fatalf("expected 201 for admin 1 create, got %d: %s", a1Rec.Code, a1Rec.Body.String())
+	// Superadmin creates a valid TWK question -> user_id derived from session ("sa-1") and status defaults to 1 (active).
+	qBody := `{"id":"twk-sa-001","category":"TWK","topic":"NKRI","difficulty":"medium","prompt":"Bentuk negara Indonesia menurut UUD 1945 adalah?","explanation":"Pasal 1 ayat 1 UUD 1945 menyatakan Indonesia negara kesatuan berbentuk republik.","options":[{"key":"A","text":"Kesatuan","score":5},{"key":"B","text":"Serikat","score":0},{"key":"C","text":"Federasi","score":0},{"key":"D","text":"Monarki","score":0},{"key":"E","text":"Konfederasi","score":0}]}`
+	createReq := httptest.NewRequest(http.MethodPost, "/api/admin/questions", strings.NewReader(qBody))
+	createReq.Header.Set("Content-Type", "application/json")
+	createReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sa-tok"})
+	createRec := httptest.NewRecorder()
+	handler.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for superadmin create, got %d: %s", createRec.Code, createRec.Body.String())
 	}
-	if fs.questions["twk-a1-001"].UserID == nil || *fs.questions["twk-a1-001"].UserID != "a-1" {
-		t.Fatalf("expected creator user_id=a-1, got %v", fs.questions["twk-a1-001"].UserID)
+	if fs.questions["twk-sa-001"].UserID == nil || *fs.questions["twk-sa-001"].UserID != "sa-1" {
+		t.Fatalf("expected creator user_id=sa-1, got %v", fs.questions["twk-sa-001"].UserID)
 	}
-	if fs.questions["twk-a1-001"].IsActive != domain.QuestionStatusPending {
-		t.Fatalf("expected admin-created question to default to status 0 (pending), got %d", fs.questions["twk-a1-001"].IsActive)
-	}
-
-	// Admin 1 cannot create a question directly with status=1 (active) -> 403.
-	bypassBody := `{"id":"twk-bypass-1","is_active":1,"category":"TWK","topic":"NKRI","difficulty":"easy","prompt":"Pertanyaan cukup panjang sekali.","explanation":"Pembahasan cukup panjang sekali.","options":[{"key":"A","text":"A","score":5},{"key":"B","text":"B","score":0},{"key":"C","text":"C","score":0},{"key":"D","text":"D","score":0},{"key":"E","text":"E","score":0}]}`
-	bypassReq := httptest.NewRequest(http.MethodPost, "/api/admin/questions", strings.NewReader(bypassBody))
-	bypassReq.Header.Set("Content-Type", "application/json")
-	bypassReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "a1-tok"})
-	bypassRec := httptest.NewRecorder()
-	handler.ServeHTTP(bypassRec, bypassReq)
-	if bypassRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 when admin tries to create active question directly, got %d", bypassRec.Code)
+	if fs.questions["twk-sa-001"].IsActive != domain.QuestionStatusActive {
+		t.Fatalf("expected superadmin-created question to default to status 1 (active), got %d", fs.questions["twk-sa-001"].IsActive)
 	}
 
-	// Admin 2 creates a valid TKP question -> user_id automatically set to "a-2".
-	a2Body := `{"id":"tkp-a2-001","category":"TKP","topic":"Pelayanan Publik","difficulty":"easy","prompt":"Saat ada warga yang kebingungan mencari ruang layanan, apa sikap Anda?","explanation":"Membantu secara ramah dan cepat mencerminkan pelayanan publik terbaik.","options":[{"key":"A","text":"Mengantar dengan ramah","score":5},{"key":"B","text":"Menunjukkan arah jelas","score":4},{"key":"C","text":"Menyuruh bertanya satpam","score":3},{"key":"D","text":"Meminta menunggu lama","score":2},{"key":"E","text":"Mengabaikannya","score":1}]}`
-	a2Req := httptest.NewRequest(http.MethodPost, "/api/admin/questions", strings.NewReader(a2Body))
-	a2Req.Header.Set("Content-Type", "application/json")
-	a2Req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "a2-tok"})
-	a2Rec := httptest.NewRecorder()
-	handler.ServeHTTP(a2Rec, a2Req)
-	if a2Rec.Code != http.StatusCreated {
-		t.Fatalf("expected 201 for admin 2 create, got %d: %s", a2Rec.Code, a2Rec.Body.String())
-	}
-
-	// Admin 1 listing ignores ?user_id=a-2 and returns strictly only Admin 1's question, with no creators list.
-	a1ListReq := httptest.NewRequest(http.MethodGet, "/api/admin/questions?user_id=a-2", nil)
-	a1ListReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "a1-tok"})
-	a1ListRec := httptest.NewRecorder()
-	handler.ServeHTTP(a1ListRec, a1ListReq)
-	if a1ListRec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", a1ListRec.Code)
-	}
-	var a1ListEnv struct {
-		Data store.AdminQuestionsResponse `json:"data"`
-	}
-	if err := json.Unmarshal(a1ListRec.Body.Bytes(), &a1ListEnv); err != nil {
-		t.Fatalf("invalid json: %v", err)
-	}
-	if a1ListEnv.Data.Total != 1 || a1ListEnv.Data.Questions[0].ID != "twk-a1-001" {
-		t.Fatalf("admin 1 must only see own question, got %+v", a1ListEnv.Data)
-	}
-	if len(a1ListEnv.Data.Creators) != 0 {
-		t.Fatalf("admin 1 must not receive creators list")
-	}
-
-	// Admin 1 cannot edit or delete Admin 2's question -> 403.
-	editOtherReq := httptest.NewRequest(http.MethodPut, "/api/admin/questions/tkp-a2-001", strings.NewReader(a2Body))
-	editOtherReq.Header.Set("Content-Type", "application/json")
-	editOtherReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "a1-tok"})
-	editOtherRec := httptest.NewRecorder()
-	handler.ServeHTTP(editOtherRec, editOtherReq)
-	if editOtherRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 when admin 1 edits admin 2 question, got %d", editOtherRec.Code)
-	}
-
-	delOtherReq := httptest.NewRequest(http.MethodDelete, "/api/admin/questions/tkp-a2-001", nil)
-	delOtherReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "a1-tok"})
-	delOtherRec := httptest.NewRecorder()
-	handler.ServeHTTP(delOtherRec, delOtherReq)
-	if delOtherRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 when admin 1 deletes admin 2 question, got %d", delOtherRec.Code)
-	}
-
-	// Superadmin sees ALL 3 questions and receives creators list.
+	// Superadmin sees ALL questions and receives creators list.
 	saListReq := httptest.NewRequest(http.MethodGet, "/api/admin/questions", nil)
 	saListReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sa-tok"})
 	saListRec := httptest.NewRecorder()
@@ -1156,21 +1287,6 @@ func TestAdminQuestionsCRUDAndRoleScoping(t *testing.T) {
 	}
 	if saListEnv.Data.Total != 3 || len(saListEnv.Data.Creators) == 0 {
 		t.Fatalf("superadmin must see all 3 questions and creators, got total=%d creators=%d", saListEnv.Data.Total, len(saListEnv.Data.Creators))
-	}
-
-	// Superadmin filters by specific admin user_id=a-2 -> 1 question.
-	saFilterReq := httptest.NewRequest(http.MethodGet, "/api/admin/questions?user_id=a-2", nil)
-	saFilterReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sa-tok"})
-	saFilterRec := httptest.NewRecorder()
-	handler.ServeHTTP(saFilterRec, saFilterReq)
-	var saFilterEnv struct {
-		Data store.AdminQuestionsResponse `json:"data"`
-	}
-	if err := json.Unmarshal(saFilterRec.Body.Bytes(), &saFilterEnv); err != nil {
-		t.Fatalf("invalid json: %v", err)
-	}
-	if saFilterEnv.Data.Total != 1 || saFilterEnv.Data.Questions[0].ID != "tkp-a2-001" {
-		t.Fatalf("expected filtered question tkp-a2-001, got %+v", saFilterEnv.Data)
 	}
 
 	// Superadmin filters unassigned -> seed-001.
@@ -1188,20 +1304,8 @@ func TestAdminQuestionsCRUDAndRoleScoping(t *testing.T) {
 		t.Fatalf("expected filtered unassigned seed-001, got %+v", saSeedEnv.Data)
 	}
 
-	// Admin 1 cannot approve own question (status=1) or mark revision (status=2) -> 403.
-	for _, body := range []string{`{"is_active":1}`, `{"is_active":2,"review_note":"Tes"}`} {
-		req := httptest.NewRequest(http.MethodPatch, "/api/admin/questions/twk-a1-001/status", strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "a1-tok"})
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		if rec.Code != http.StatusForbidden {
-			t.Fatalf("expected 403 when admin sets status %s, got %d", body, rec.Code)
-		}
-	}
-
-	// Superadmin marks Admin 1's question as status=2 (Perlu Revisi) with note.
-	revReq := httptest.NewRequest(http.MethodPatch, "/api/admin/questions/twk-a1-001/status", strings.NewReader(`{"is_active":2,"review_note":"Perbaiki redaksi opsi B."}`))
+	// Superadmin marks question as status=2 (Perlu Revisi) with note.
+	revReq := httptest.NewRequest(http.MethodPatch, "/api/admin/questions/twk-sa-001/status", strings.NewReader(`{"is_active":2,"review_note":"Perbaiki redaksi opsi B."}`))
 	revReq.Header.Set("Content-Type", "application/json")
 	revReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sa-tok"})
 	revRec := httptest.NewRecorder()
@@ -1209,15 +1313,15 @@ func TestAdminQuestionsCRUDAndRoleScoping(t *testing.T) {
 	if revRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 when superadmin requests revision, got %d: %s", revRec.Code, revRec.Body.String())
 	}
-	if fs.questions["twk-a1-001"].IsActive != domain.QuestionStatusRevision ||
-		fs.questions["twk-a1-001"].ReviewNote == nil ||
-		*fs.questions["twk-a1-001"].ReviewNote != "Perbaiki redaksi opsi B." {
-		t.Fatalf("unexpected revision state: %+v", fs.questions["twk-a1-001"])
+	if fs.questions["twk-sa-001"].IsActive != domain.QuestionStatusRevision ||
+		fs.questions["twk-sa-001"].ReviewNote == nil ||
+		*fs.questions["twk-sa-001"].ReviewNote != "Perbaiki redaksi opsi B." {
+		t.Fatalf("unexpected revision state: %+v", fs.questions["twk-sa-001"])
 	}
 
 	// Filter is_active=2 returns the revision question.
 	revListReq := httptest.NewRequest(http.MethodGet, "/api/admin/questions?is_active=2", nil)
-	revListReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "a1-tok"})
+	revListReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sa-tok"})
 	revListRec := httptest.NewRecorder()
 	handler.ServeHTTP(revListRec, revListReq)
 	var revEnv struct {
@@ -1226,44 +1330,12 @@ func TestAdminQuestionsCRUDAndRoleScoping(t *testing.T) {
 	if err := json.Unmarshal(revListRec.Body.Bytes(), &revEnv); err != nil {
 		t.Fatalf("invalid json: %v", err)
 	}
-	if revEnv.Data.Total != 1 || revEnv.Data.Questions[0].ID != "twk-a1-001" || len(revEnv.Data.Summary) != 3 {
+	if revEnv.Data.Total != 1 || revEnv.Data.Questions[0].ID != "twk-sa-001" || len(revEnv.Data.Summary) != 3 {
 		t.Fatalf("expected 1 revision question and 3 summary rows, got %+v", revEnv.Data)
 	}
 
-	// Admin 1 edits own revision question -> automatically returns to status 0 (Menunggu Cek) and clears review_note.
-	a1EditReq := httptest.NewRequest(http.MethodPut, "/api/admin/questions/twk-a1-001", strings.NewReader(a1Body))
-	a1EditReq.Header.Set("Content-Type", "application/json")
-	a1EditReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "a1-tok"})
-	a1EditRec := httptest.NewRecorder()
-	handler.ServeHTTP(a1EditRec, a1EditReq)
-	if a1EditRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 when admin 1 edits revision question, got %d: %s", a1EditRec.Code, a1EditRec.Body.String())
-	}
-	if fs.questions["twk-a1-001"].IsActive != domain.QuestionStatusPending || fs.questions["twk-a1-001"].ReviewNote != nil {
-		t.Fatalf("expected auto-reset to pending & cleared note, got status=%d note=%v", fs.questions["twk-a1-001"].IsActive, fs.questions["twk-a1-001"].ReviewNote)
-	}
-
-	// Admin 1 bulk-status mixing own + another admin's question or attempting status=1 -> 403, atomic (no mutation!).
-	bulkMixStatusReq := httptest.NewRequest(http.MethodPost, "/api/admin/questions/bulk-status", strings.NewReader(`{"ids":["twk-a1-001","tkp-a2-001"],"is_active":0}`))
-	bulkMixStatusReq.Header.Set("Content-Type", "application/json")
-	bulkMixStatusReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "a1-tok"})
-	bulkMixStatusRec := httptest.NewRecorder()
-	handler.ServeHTTP(bulkMixStatusRec, bulkMixStatusReq)
-	if bulkMixStatusRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 on mixed bulk-status for admin 1, got %d", bulkMixStatusRec.Code)
-	}
-
-	bulkMixDelReq := httptest.NewRequest(http.MethodPost, "/api/admin/questions/bulk-delete", strings.NewReader(`{"ids":["twk-a1-001","seed-001"]}`))
-	bulkMixDelReq.Header.Set("Content-Type", "application/json")
-	bulkMixDelReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "a1-tok"})
-	bulkMixDelRec := httptest.NewRecorder()
-	handler.ServeHTTP(bulkMixDelRec, bulkMixDelReq)
-	if bulkMixDelRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 on mixed bulk-delete for admin 1, got %d", bulkMixDelRec.Code)
-	}
-
-	// Superadmin can bulk-status (approve -> 1, pending -> 0, revision -> 2) and bulk-delete across any creators.
-	saBulkStatusReq := httptest.NewRequest(http.MethodPost, "/api/admin/questions/bulk-status", strings.NewReader(`{"ids":["twk-a1-001","seed-001"],"is_active":1}`))
+	// Superadmin can bulk-status (approve -> 1) and bulk-delete.
+	saBulkStatusReq := httptest.NewRequest(http.MethodPost, "/api/admin/questions/bulk-status", strings.NewReader(`{"ids":["twk-sa-001","seed-001"],"is_active":1}`))
 	saBulkStatusReq.Header.Set("Content-Type", "application/json")
 	saBulkStatusReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sa-tok"})
 	saBulkStatusRec := httptest.NewRecorder()
@@ -1271,11 +1343,11 @@ func TestAdminQuestionsCRUDAndRoleScoping(t *testing.T) {
 	if saBulkStatusRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on superadmin bulk-status, got %d: %s", saBulkStatusRec.Code, saBulkStatusRec.Body.String())
 	}
-	if fs.questions["twk-a1-001"].IsActive != domain.QuestionStatusActive {
-		t.Fatalf("expected twk-a1-001 to be approved/active (1), got %d", fs.questions["twk-a1-001"].IsActive)
+	if fs.questions["twk-sa-001"].IsActive != domain.QuestionStatusActive {
+		t.Fatalf("expected twk-sa-001 to be approved/active (1), got %d", fs.questions["twk-sa-001"].IsActive)
 	}
 
-	saBulkDelReq := httptest.NewRequest(http.MethodPost, "/api/admin/questions/bulk-delete", strings.NewReader(`{"ids":["twk-a1-001","seed-001"]}`))
+	saBulkDelReq := httptest.NewRequest(http.MethodPost, "/api/admin/questions/bulk-delete", strings.NewReader(`{"ids":["twk-sa-001","seed-001"]}`))
 	saBulkDelReq.Header.Set("Content-Type", "application/json")
 	saBulkDelReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sa-tok"})
 	saBulkDelRec := httptest.NewRecorder()
@@ -1283,93 +1355,162 @@ func TestAdminQuestionsCRUDAndRoleScoping(t *testing.T) {
 	if saBulkDelRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on superadmin bulk-delete, got %d: %s", saBulkDelRec.Code, saBulkDelRec.Body.String())
 	}
-
-	// Superadmin can delete any remaining question.
-	saDelReq := httptest.NewRequest(http.MethodDelete, "/api/admin/questions/tkp-a2-001", nil)
-	saDelReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sa-tok"})
-	saDelRec := httptest.NewRecorder()
-	handler.ServeHTTP(saDelRec, saDelReq)
-	if saDelRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 when superadmin deletes question, got %d", saDelRec.Code)
-	}
 }
 
 func TestAdminPackagesRoleScopingAndCompleteness(t *testing.T) {
 	fs := newFakeStore()
-	fs.sessionsByTok[auth.HashToken("a1-tok")] = auth.User{ID: "a-1", Name: "Admin Satu", RoleID: auth.RoleIDAdmin, Role: auth.RoleAdmin}
+	fs.sessionsByTok[auth.HashToken("u-tok")] = auth.User{ID: "u-1", Name: "User", RoleID: auth.RoleIDUser, Role: auth.RoleUser}
 	fs.sessionsByTok[auth.HashToken("sa-tok")] = auth.User{ID: "sa-1", Name: "Super", RoleID: auth.RoleIDSuperAdmin, Role: auth.RoleSuperAdmin}
 
-	a1 := "a-1"
-	a2 := "a-2"
-	fs.questions["twk-a1"] = store.AdminQuestionEntry{ID: "twk-a1", UserID: &a1, Category: "TWK", IsActive: domain.QuestionStatusActive}
-	fs.questions["twk-a2"] = store.AdminQuestionEntry{ID: "twk-a2", UserID: &a2, Category: "TWK", IsActive: domain.QuestionStatusActive}
-	fs.packages["pkg-a1"] = store.QuestionPackageEntry{ID: "pkg-a1", UserID: &a1, Title: "Paket A1", IsActive: true}
-	fs.packages["pkg-a2"] = store.QuestionPackageEntry{ID: "pkg-a2", UserID: &a2, Title: "Paket A2", IsActive: true}
+	sa1 := "sa-1"
+	sa2 := "sa-2"
+	u1 := "u-1"
+	fs.questions["twk-1"] = store.AdminQuestionEntry{ID: "twk-1", UserID: &sa1, Category: "TWK", IsActive: domain.QuestionStatusActive}
+	fs.questions["twk-2"] = store.AdminQuestionEntry{ID: "twk-2", UserID: &sa2, Category: "TWK", IsActive: domain.QuestionStatusActive}
+
+	// Build a full 110-question active pool owned by u-1.
+	fullIDs := make([]string, 0, 110)
+	addPool := func(prefix, cat string, n int) {
+		for i := 1; i <= n; i++ {
+			id := prefix + "-" + strings.Repeat("0", 3-len(itoaSmall(i))) + itoaSmall(i)
+			fs.questions[id] = store.AdminQuestionEntry{ID: id, UserID: &u1, Category: cat, IsActive: domain.QuestionStatusActive}
+			fullIDs = append(fullIDs, id)
+		}
+	}
+	addPool("utwk", "TWK", 30)
+	addPool("utiu", "TIU", 35)
+	addPool("utkp", "TKP", 45)
+	fullIDsJSON, _ := json.Marshal(fullIDs)
+
+	fs.packages["pkg-1"] = store.QuestionPackageEntry{ID: "pkg-1", UserID: &sa1, Title: "Paket 1", IsActive: domain.QuestionStatusActive}
+	fs.packages["pkg-2"] = store.QuestionPackageEntry{ID: "pkg-2", UserID: &sa2, Title: "Paket 2", IsActive: domain.QuestionStatusActive}
 
 	handler := newTestHandler(fs)
 
+	// Unauthenticated -> 401.
+	unauthRec := httptest.NewRecorder()
+	handler.ServeHTTP(unauthRec, httptest.NewRequest(http.MethodGet, "/api/admin/packages", nil))
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated on packages, got %d", unauthRec.Code)
+	}
+
+	// Regular user CANNOT self-activate a new package (is_active=1 -> 403).
+	uActBody := `{"title":"Paket Langsung Aktif","duration_minutes":100,"is_active":1,"question_ids":` + string(fullIDsJSON) + `}`
+	uActReq := httptest.NewRequest(http.MethodPost, "/api/admin/packages", strings.NewReader(uActBody))
+	uActReq.Header.Set("Content-Type", "application/json")
+	uActReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "u-tok"})
+	uActRec := httptest.NewRecorder()
+	handler.ServeHTTP(uActRec, uActReq)
+	if uActRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when user tries to create active package, got %d: %s", uActRec.Code, uActRec.Body.String())
+	}
+
+	// Regular user creates a full SKD package from own active questions -> forced to status 0 (Menunggu Cek).
+	uCreateBody := `{"title":"Paket Kontribusi User","description":"Siap dicek","duration_minutes":100,"question_ids":` + string(fullIDsJSON) + `}`
+	uCreateReq := httptest.NewRequest(http.MethodPost, "/api/admin/packages", strings.NewReader(uCreateBody))
+	uCreateReq.Header.Set("Content-Type", "application/json")
+	uCreateReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "u-tok"})
+	uCreateRec := httptest.NewRecorder()
+	handler.ServeHTTP(uCreateRec, uCreateReq)
+	if uCreateRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 when user submits full package, got %d: %s", uCreateRec.Code, uCreateRec.Body.String())
+	}
+	if fs.packages["pkg-new"].IsActive != domain.QuestionStatusPending {
+		t.Fatalf("expected user-created package to be pending (0), got %d", fs.packages["pkg-new"].IsActive)
+	}
+
+	// Regular user sees ONLY own packages (not pkg-1/pkg-2) and no creators list.
+	uReq := httptest.NewRequest(http.MethodGet, "/api/admin/packages", nil)
+	uReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "u-tok"})
+	uRec := httptest.NewRecorder()
+	handler.ServeHTTP(uRec, uReq)
+	if uRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for user on packages, got %d", uRec.Code)
+	}
+	var uListEnv struct {
+		Data store.QuestionPackagesResponse `json:"data"`
+	}
+	if err := json.Unmarshal(uRec.Body.Bytes(), &uListEnv); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	if uListEnv.Data.Total != 1 || uListEnv.Data.Packages[0].ID != "pkg-new" || len(uListEnv.Data.Creators) != 0 {
+		t.Fatalf("regular user must see only own package without creators, got %+v", uListEnv.Data)
+	}
+
+	// Regular user CANNOT approve own package or touch someone else's package.
+	uApproveReq := httptest.NewRequest(http.MethodPatch, "/api/admin/packages/pkg-new/status", strings.NewReader(`{"is_active":1}`))
+	uApproveReq.Header.Set("Content-Type", "application/json")
+	uApproveReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "u-tok"})
+	uApproveRec := httptest.NewRecorder()
+	handler.ServeHTTP(uApproveRec, uApproveReq)
+	if uApproveRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when user approves own package, got %d", uApproveRec.Code)
+	}
+	uOtherDelReq := httptest.NewRequest(http.MethodPost, "/api/admin/packages/bulk-delete", strings.NewReader(`{"ids":["pkg-1"]}`))
+	uOtherDelReq.Header.Set("Content-Type", "application/json")
+	uOtherDelReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "u-tok"})
+	uOtherDelRec := httptest.NewRecorder()
+	handler.ServeHTTP(uOtherDelRec, uOtherDelReq)
+	if uOtherDelRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when user deletes another user's package, got %d", uOtherDelRec.Code)
+	}
+
+	// Superadmin marks user's package as Perlu Revisi (2) with review note.
+	saRevReq := httptest.NewRequest(http.MethodPatch, "/api/admin/packages/pkg-new/status", strings.NewReader(`{"is_active":2,"review_note":"Perbaiki deskripsi paket."}`))
+	saRevReq.Header.Set("Content-Type", "application/json")
+	saRevReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sa-tok"})
+	saRevRec := httptest.NewRecorder()
+	handler.ServeHTTP(saRevRec, saRevReq)
+	if saRevRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 when superadmin requests package revision, got %d: %s", saRevRec.Code, saRevRec.Body.String())
+	}
+	if fs.packages["pkg-new"].IsActive != domain.QuestionStatusRevision ||
+		fs.packages["pkg-new"].ReviewNote == nil ||
+		*fs.packages["pkg-new"].ReviewNote != "Perbaiki deskripsi paket." {
+		t.Fatalf("unexpected package revision state: %+v", fs.packages["pkg-new"])
+	}
+
+	// Regular user edits package -> automatically resets to Pending (0) and clears review_note.
+	uEditBody := `{"title":"Paket Kontribusi Revisi","description":"Sudah diperbaiki","duration_minutes":100,"question_ids":` + string(fullIDsJSON) + `}`
+	uEditReq := httptest.NewRequest(http.MethodPut, "/api/admin/packages/pkg-new", strings.NewReader(uEditBody))
+	uEditReq.Header.Set("Content-Type", "application/json")
+	uEditReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "u-tok"})
+	uEditRec := httptest.NewRecorder()
+	handler.ServeHTTP(uEditRec, uEditReq)
+	if uEditRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 when user updates own package, got %d: %s", uEditRec.Code, uEditRec.Body.String())
+	}
+	if fs.packages["pkg-new"].IsActive != domain.QuestionStatusPending || fs.packages["pkg-new"].ReviewNote != nil {
+		t.Fatalf("expected user edit to reset status=0 and clear note, got %+v", fs.packages["pkg-new"])
+	}
+
 	// Incomplete subtest composition rejected with 400.
-	incReq := httptest.NewRequest(http.MethodPost, "/api/admin/packages", strings.NewReader(`{"title":"Paket Kurang","duration_minutes":100,"question_ids":["twk-a1"]}`))
+	incReq := httptest.NewRequest(http.MethodPost, "/api/admin/packages", strings.NewReader(`{"title":"Paket Kurang","duration_minutes":100,"question_ids":["twk-1"]}`))
 	incReq.Header.Set("Content-Type", "application/json")
-	incReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "a1-tok"})
+	incReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sa-tok"})
 	incRec := httptest.NewRecorder()
 	handler.ServeHTTP(incRec, incReq)
 	if incRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for incomplete package, got %d: %s", incRec.Code, incRec.Body.String())
 	}
 
-	// Admin 1 trying to include Admin 2's question rejected with 403.
-	forbReq := httptest.NewRequest(http.MethodPost, "/api/admin/packages", strings.NewReader(`{"title":"Paket Curang","duration_minutes":100,"question_ids":["twk-a2"]}`))
-	forbReq.Header.Set("Content-Type", "application/json")
-	forbReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "a1-tok"})
-	forbRec := httptest.NewRecorder()
-	handler.ServeHTTP(forbRec, forbReq)
-	if forbRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 when admin includes another admin's question, got %d", forbRec.Code)
-	}
-
-	// Admin 1 pool only contains own question; Superadmin pool sees both.
-	a1PoolReq := httptest.NewRequest(http.MethodGet, "/api/admin/packages/pool", nil)
-	a1PoolReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "a1-tok"})
-	a1PoolRec := httptest.NewRecorder()
-	handler.ServeHTTP(a1PoolRec, a1PoolReq)
-	var a1PoolEnv struct {
+	// Superadmin pool sees all active questions (2 seeded + 110 user questions = 112).
+	poolReq := httptest.NewRequest(http.MethodGet, "/api/admin/packages/pool", nil)
+	poolReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sa-tok"})
+	poolRec := httptest.NewRecorder()
+	handler.ServeHTTP(poolRec, poolReq)
+	var poolEnv struct {
 		Data store.PackagePoolResponse `json:"data"`
 	}
-	if err := json.Unmarshal(a1PoolRec.Body.Bytes(), &a1PoolEnv); err != nil {
+	if err := json.Unmarshal(poolRec.Body.Bytes(), &poolEnv); err != nil {
 		t.Fatalf("invalid json: %v", err)
 	}
-	if len(a1PoolEnv.Data.Questions) != 1 || a1PoolEnv.Data.Questions[0].ID != "twk-a1" {
-		t.Fatalf("expected only twk-a1 for admin 1 pool, got %+v", a1PoolEnv.Data.Questions)
+	if len(poolEnv.Data.Questions) != 112 {
+		t.Fatalf("expected 112 questions in superadmin pool, got %d", len(poolEnv.Data.Questions))
 	}
 
-	// Admin 1 list ignores ?user_id=a-2 and returns only pkg-a1.
-	a1ListReq := httptest.NewRequest(http.MethodGet, "/api/admin/packages?user_id=a-2", nil)
-	a1ListReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "a1-tok"})
-	a1ListRec := httptest.NewRecorder()
-	handler.ServeHTTP(a1ListRec, a1ListReq)
-	var a1ListEnv struct {
-		Data store.QuestionPackagesResponse `json:"data"`
-	}
-	if err := json.Unmarshal(a1ListRec.Body.Bytes(), &a1ListEnv); err != nil {
-		t.Fatalf("invalid json: %v", err)
-	}
-	if a1ListEnv.Data.Total != 1 || a1ListEnv.Data.Packages[0].ID != "pkg-a1" {
-		t.Fatalf("expected only pkg-a1 for admin 1, got %+v", a1ListEnv.Data)
-	}
-
-	// Admin 1 cannot bulk-delete mixed packages -> 403.
-	mixDelReq := httptest.NewRequest(http.MethodPost, "/api/admin/packages/bulk-delete", strings.NewReader(`{"ids":["pkg-a1","pkg-a2"]}`))
-	mixDelReq.Header.Set("Content-Type", "application/json")
-	mixDelReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "a1-tok"})
-	mixDelRec := httptest.NewRecorder()
-	handler.ServeHTTP(mixDelRec, mixDelReq)
-	if mixDelRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 on mixed package bulk-delete, got %d", mixDelRec.Code)
-	}
-
-	// Superadmin sees both packages and can bulk-delete both.
-	saDelReq := httptest.NewRequest(http.MethodPost, "/api/admin/packages/bulk-delete", strings.NewReader(`{"ids":["pkg-a1","pkg-a2"]}`))
+	// Superadmin sees all packages and can bulk-delete pkg-1 & pkg-2.
+	saDelReq := httptest.NewRequest(http.MethodPost, "/api/admin/packages/bulk-delete", strings.NewReader(`{"ids":["pkg-1","pkg-2"]}`))
 	saDelReq.Header.Set("Content-Type", "application/json")
 	saDelReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sa-tok"})
 	saDelRec := httptest.NewRecorder()
@@ -1379,10 +1520,24 @@ func TestAdminPackagesRoleScopingAndCompleteness(t *testing.T) {
 	}
 }
 
+func itoaSmall(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	buf := [4]byte{}
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
+}
+
 func TestAdminQuestionImageUploadAndServe(t *testing.T) {
 	fs := newFakeStore()
 	fs.sessionsByTok[auth.HashToken("u-tok")] = auth.User{ID: "u-1", Name: "User", RoleID: auth.RoleIDUser, Role: auth.RoleUser}
-	fs.sessionsByTok[auth.HashToken("a-tok")] = auth.User{ID: "a-1", Name: "Admin", RoleID: auth.RoleIDAdmin, Role: auth.RoleAdmin}
+	fs.sessionsByTok[auth.HashToken("sa-tok")] = auth.User{ID: "sa-1", Name: "Super Admin", RoleID: auth.RoleIDSuperAdmin, Role: auth.RoleSuperAdmin}
 	handler := newTestHandler(fs)
 
 	makeUploadReq := func(filename string, data []byte, token string) *http.Request {
@@ -1412,7 +1567,7 @@ func TestAdminQuestionImageUploadAndServe(t *testing.T) {
 		0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 	}
 
-	// Unauthenticated -> 401; regular user -> 403.
+	// Unauthenticated -> 401; authenticated regular user -> 201 (for submitting question images).
 	unauthRec := httptest.NewRecorder()
 	handler.ServeHTTP(unauthRec, makeUploadReq("ok.png", pngBytes, ""))
 	if unauthRec.Code != http.StatusUnauthorized {
@@ -1420,13 +1575,25 @@ func TestAdminQuestionImageUploadAndServe(t *testing.T) {
 	}
 	userRec := httptest.NewRecorder()
 	handler.ServeHTTP(userRec, makeUploadReq("ok.png", pngBytes, "u-tok"))
-	if userRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 user upload, got %d", userRec.Code)
+	if userRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for authenticated user upload, got %d: %s", userRec.Code, userRec.Body.String())
 	}
+	var userEnv struct {
+		Data struct {
+			ImageURL string `json:"image_url"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(userRec.Body.Bytes(), &userEnv); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	userSavedFile := filepath.Join(questionUploadDir, filepath.Base(userEnv.Data.ImageURL))
+	t.Cleanup(func() {
+		_ = os.Remove(userSavedFile)
+	})
 
 	// SVG (XSS vector) disguised as .png rejected with 400.
 	svgRec := httptest.NewRecorder()
-	handler.ServeHTTP(svgRec, makeUploadReq("evil.png", []byte(`<svg onload="alert(1)"></svg>`), "a-tok"))
+	handler.ServeHTTP(svgRec, makeUploadReq("evil.png", []byte(`<svg onload="alert(1)"></svg>`), "sa-tok"))
 	if svgRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for disguised svg upload, got %d", svgRec.Code)
 	}
@@ -1434,14 +1601,14 @@ func TestAdminQuestionImageUploadAndServe(t *testing.T) {
 	// Oversized file (>2 MiB) rejected with 400.
 	big := append(append([]byte(nil), pngBytes...), make([]byte, maxQuestionImageBytes)...)
 	bigRec := httptest.NewRecorder()
-	handler.ServeHTTP(bigRec, makeUploadReq("big.png", big, "a-tok"))
+	handler.ServeHTTP(bigRec, makeUploadReq("big.png", big, "sa-tok"))
 	if bigRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for oversized upload, got %d", bigRec.Code)
 	}
 
 	// Valid PNG upload succeeds and serves back cleanly.
 	okRec := httptest.NewRecorder()
-	handler.ServeHTTP(okRec, makeUploadReq("figural.png", pngBytes, "a-tok"))
+	handler.ServeHTTP(okRec, makeUploadReq("figural.png", pngBytes, "sa-tok"))
 	if okRec.Code != http.StatusCreated {
 		t.Fatalf("expected 201 for valid png upload, got %d: %s", okRec.Code, okRec.Body.String())
 	}
@@ -1474,5 +1641,338 @@ func TestAdminQuestionImageUploadAndServe(t *testing.T) {
 	handler.ServeHTTP(travRec, httptest.NewRequest(http.MethodGet, "/uploads/questions/..%2F..%2Fgo.mod", nil))
 	if travRec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 on traversal attempt, got %d", travRec.Code)
+	}
+}
+
+func TestAdminSKDConfig(t *testing.T) {
+	fs := newFakeStore()
+	fs.sessionsByTok[auth.HashToken("sa-tok")] = auth.User{ID: "sa-1", RoleID: auth.RoleIDSuperAdmin, Role: auth.RoleSuperAdmin}
+	fs.sessionsByTok[auth.HashToken("u-tok")] = auth.User{ID: "u-1", RoleID: auth.RoleIDUser, Role: auth.RoleUser}
+
+	handler := NewHandler(config.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), fs)
+
+	sendReq := func(method, path, body, tok string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if tok != "" {
+			req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: tok})
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	validBody := `{"formation":"Cumlaude","duration_minutes":95,"twk_count":25,"twk_pg":60,"tiu_count":30,"tiu_pg":85,"tkp_count":45,"tkp_pg":170}`
+
+	// Auth boundaries: unauthenticated -> 401, regular user -> 403.
+	if rec := sendReq(http.MethodGet, "/api/admin/skd-config", "", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 unauthenticated GET, got %d", rec.Code)
+	}
+	if rec := sendReq(http.MethodPut, "/api/admin/skd-config", validBody, ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 unauthenticated PUT, got %d", rec.Code)
+	}
+	if rec := sendReq(http.MethodGet, "/api/admin/skd-config", "", "u-tok"); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 regular user GET, got %d", rec.Code)
+	}
+	if rec := sendReq(http.MethodPut, "/api/admin/skd-config", validBody, "u-tok"); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 regular user PUT, got %d", rec.Code)
+	}
+
+	// Superadmin GET -> 200.
+	if rec := sendReq(http.MethodGet, "/api/admin/skd-config", "", "sa-tok"); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 superadmin GET, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Boundary validation errors -> 400.
+	invalidPayloads := []struct {
+		name string
+		body string
+	}{
+		{"short formation", `{"formation":"A","duration_minutes":100,"twk_count":30,"twk_pg":65,"tiu_count":35,"tiu_pg":80,"tkp_count":45,"tkp_pg":166}`},
+		{"duration too low", `{"formation":"Umum","duration_minutes":5,"twk_count":30,"twk_pg":65,"tiu_count":35,"tiu_pg":80,"tkp_count":45,"tkp_pg":166}`},
+		{"zero question count", `{"formation":"Umum","duration_minutes":100,"twk_count":0,"twk_pg":0,"tiu_count":35,"tiu_pg":80,"tkp_count":45,"tkp_pg":166}`},
+		{"twk pg exceeds max", `{"formation":"Umum","duration_minutes":100,"twk_count":30,"twk_pg":151,"tiu_count":35,"tiu_pg":80,"tkp_count":45,"tkp_pg":166}`},
+		{"negative tkp pg", `{"formation":"Umum","duration_minutes":100,"twk_count":30,"twk_pg":65,"tiu_count":35,"tiu_pg":80,"tkp_count":45,"tkp_pg":-1}`},
+	}
+	for _, tc := range invalidPayloads {
+		rec := sendReq(http.MethodPut, "/api/admin/skd-config", tc.body, "sa-tok")
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: expected 400, got %d: %s", tc.name, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Valid update -> 200 and reflected on public GET /api/skd-config.
+	putRec := sendReq(http.MethodPut, "/api/admin/skd-config", validBody, "sa-tok")
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 valid PUT, got %d: %s", putRec.Code, putRec.Body.String())
+	}
+
+	pubRec := sendReq(http.MethodGet, "/api/skd-config", "", "")
+	if pubRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 public GET, got %d", pubRec.Code)
+	}
+	var env struct {
+		Data store.SKDConfig `json:"data"`
+	}
+	if err := json.Unmarshal(pubRec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	if env.Data.Formation != "Cumlaude" || env.Data.DurationMinutes != 95 || env.Data.TotalQuestions != 100 || env.Data.TotalMaxScore != 500 {
+		t.Fatalf("unexpected updated config: %+v", env.Data)
+	}
+	if env.Data.Subtests[0].PassingGrade != 60 || env.Data.Subtests[1].PassingGrade != 85 || env.Data.Subtests[2].PassingGrade != 170 {
+		t.Fatalf("unexpected updated passing grades: %+v", env.Data.Subtests)
+	}
+
+	// Active package validation & in-use guard.
+	fs.packages["pkg-active"] = store.QuestionPackageEntry{ID: "pkg-active", Title: "TO Sesi 1", IsActive: domain.QuestionStatusActive}
+	fs.packages["pkg-pending"] = store.QuestionPackageEntry{ID: "pkg-pending", Title: "TO Draft", IsActive: domain.QuestionStatusPending}
+
+	if rec := sendReq(http.MethodPut, "/api/admin/skd-config", `{"formation":"Umum","duration_minutes":100,"twk_count":30,"twk_pg":65,"tiu_count":35,"tiu_pg":80,"tkp_count":45,"tkp_pg":166,"active_package_id":"pkg-pending"}`, "sa-tok"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for pending active_package_id, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := sendReq(http.MethodPut, "/api/admin/skd-config", `{"formation":"Umum","duration_minutes":100,"twk_count":30,"twk_pg":65,"tiu_count":35,"tiu_pg":80,"tkp_count":45,"tkp_pg":166,"active_package_id":"missing-pkg"}`, "sa-tok"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for missing active_package_id, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := sendReq(http.MethodPut, "/api/admin/skd-config", `{"formation":"Umum","duration_minutes":100,"twk_count":30,"twk_pg":65,"tiu_count":35,"tiu_pg":80,"tkp_count":45,"tkp_pg":166,"active_package_id":"pkg-active"}`, "sa-tok"); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 setting active package, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Guard: deactivating or deleting the active TO package returns 409 Conflict.
+	if rec := sendReq(http.MethodPatch, "/api/admin/packages/pkg-active/status", `{"is_active":2,"review_note":"revisi"}`, "sa-tok"); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 when deactivating active TO package, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := sendReq(http.MethodPost, "/api/admin/packages/bulk-delete", `{"ids":["pkg-active"]}`, "sa-tok"); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 when deleting active TO package, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Leaderboard forwards package_id filter.
+	if rec := sendReq(http.MethodGet, "/api/leaderboard?mode=tryout_skd&package_id=pkg-active", "", ""); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 leaderboard with package_id, got %d", rec.Code)
+	}
+	if fs.lastLBPkg != "pkg-active" {
+		t.Fatalf("expected leaderboard filter pkg-active, got %q", fs.lastLBPkg)
+	}
+}
+
+func TestApprovedPackagesAndSessionPackageSelection(t *testing.T) {
+	fs := newFakeStore()
+	fs.sessionsByTok[auth.HashToken("u-tok")] = auth.User{
+		ID: "u-1", Name: "Peserta", RoleID: auth.RoleIDUser, Role: auth.RoleUser,
+	}
+	creatorName := "Budi Santoso"
+	fs.packages["pkg-ok"] = store.QuestionPackageEntry{
+		ID:              "pkg-ok",
+		Title:           "Paket Latihan 1",
+		Description:     "Kumpulan soal SKD lengkap",
+		DurationMinutes: 95,
+		TWKCount:        30,
+		TIUCount:        35,
+		TKPCount:        45,
+		TotalQuestions:  110,
+		CreatorName:     &creatorName,
+		IsActive:        domain.QuestionStatusActive,
+		CreatedAt:       config.Now(),
+	}
+	fs.packages["pkg-pending"] = store.QuestionPackageEntry{
+		ID:       "pkg-pending",
+		Title:    "Paket Menunggu",
+		IsActive: domain.QuestionStatusPending,
+	}
+	fs.packages["pkg-rev"] = store.QuestionPackageEntry{
+		ID:       "pkg-rev",
+		Title:    "Paket Revisi",
+		IsActive: domain.QuestionStatusRevision,
+	}
+
+	h := NewHandler(config.Config{SessionTTLHours: 24}, slog.New(slog.NewTextHandler(io.Discard, nil)), fs)
+	sendReq := func(method, target, body, tok string) *httptest.ResponseRecorder {
+		var reader io.Reader
+		if body != "" {
+			reader = strings.NewReader(body)
+		}
+		req := httptest.NewRequest(method, target, reader)
+		req.Header.Set("Content-Type", "application/json")
+		if tok != "" {
+			req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: tok})
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Unauthenticated -> 401.
+	if rec := sendReq(http.MethodGet, "/api/packages", "", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated GET /api/packages, got %d", rec.Code)
+	}
+
+	// Authenticated -> 200 with only approved packages and creator_name included.
+	rec := sendReq(http.MethodGet, "/api/packages", "", "u-tok")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 GET /api/packages, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var env struct {
+		Data struct {
+			Packages []store.PublicQuestionPackageEntry `json:"packages"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	if len(env.Data.Packages) != 1 {
+		t.Fatalf("expected exactly 1 approved package, got %d: %+v", len(env.Data.Packages), env.Data.Packages)
+	}
+	if env.Data.Packages[0].ID != "pkg-ok" || env.Data.Packages[0].CreatorName != "Budi Santoso" {
+		t.Fatalf("unexpected package payload: %+v", env.Data.Packages[0])
+	}
+
+	// Creating session with approved package_id -> 201.
+	if rec := sendReq(http.MethodPost, "/api/sessions", `{"mode":"tryout_skd","package_id":"pkg-ok"}`, "u-tok"); rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 creating session with approved package, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if fs.lastCreateParams.PackageID != "pkg-ok" {
+		t.Fatalf("expected package_id pkg-ok forwarded, got %q", fs.lastCreateParams.PackageID)
+	}
+
+	// Creating session with pending or unknown package_id -> 404.
+	if rec := sendReq(http.MethodPost, "/api/sessions", `{"mode":"tryout_skd","package_id":"pkg-pending"}`, "u-tok"); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for pending package_id, got %d: %s", rec.Code, rec.Body.String())
+	}
+	// Practice mode cannot take package_id -> 400.
+	if rec := sendReq(http.MethodPost, "/api/sessions", `{"mode":"practice","category":"TWK","package_id":"pkg-ok"}`, "u-tok"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for practice mode with package_id, got %d: %s", rec.Code, rec.Body.String())
+	}
+	// Overly long package_id -> 400.
+	if rec := sendReq(http.MethodPost, "/api/sessions", `{"mode":"tryout_skd","package_id":"`+strings.Repeat("a", 37)+`"}`, "u-tok"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for overly long package_id, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestGlobalRateLimitAndRetryAfter(t *testing.T) {
+	fs := newFakeStore()
+	handler := newTestHandler(fs)
+
+	// Hit the general endpoint up to globalRateLimitPerMinute; all should succeed.
+	for i := 0; i < globalRateLimitPerMinute; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/api/skd-config", nil)
+		req.RemoteAddr = "203.0.113.50:12345"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("request %d expected 200, got %d", i+1, rec.Code)
+		}
+	}
+
+	// Next request from same IP must return 429 with Retry-After and CORS header.
+	blockedReq := httptest.NewRequest(http.MethodGet, "/api/skd-config", nil)
+	blockedReq.RemoteAddr = "203.0.113.50:12345"
+	blockedReq.Header.Set("Origin", "http://localhost:5173")
+	blockedRec := httptest.NewRecorder()
+	handler.ServeHTTP(blockedRec, blockedReq)
+	if blockedRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 after exceeding global limit, got %d", blockedRec.Code)
+	}
+	retryAfter, err := strconv.Atoi(blockedRec.Header().Get("Retry-After"))
+	if err != nil || retryAfter < 1 {
+		t.Fatalf("expected positive integer Retry-After header, got %q", blockedRec.Header().Get("Retry-After"))
+	}
+	if blockedRec.Header().Get("Access-Control-Allow-Origin") != "http://localhost:5173" {
+		t.Fatalf("expected CORS header on 429 response, got %q", blockedRec.Header().Get("Access-Control-Allow-Origin"))
+	}
+
+	// /api/health and OPTIONS preflight must bypass the global rate limit.
+	healthReq := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	healthReq.RemoteAddr = "203.0.113.50:12345"
+	healthRec := httptest.NewRecorder()
+	handler.ServeHTTP(healthRec, healthReq)
+	if healthRec.Code != http.StatusOK {
+		t.Fatalf("expected /api/health to bypass rate limit, got %d", healthRec.Code)
+	}
+
+	optReq := httptest.NewRequest(http.MethodOptions, "/api/skd-config", nil)
+	optReq.RemoteAddr = "203.0.113.50:12345"
+	optReq.Header.Set("Origin", "http://localhost:5173")
+	optRec := httptest.NewRecorder()
+	handler.ServeHTTP(optRec, optReq)
+	if optRec.Code != http.StatusNoContent {
+		t.Fatalf("expected OPTIONS preflight to bypass rate limit, got %d", optRec.Code)
+	}
+
+	// A different IP must remain unaffected.
+	otherReq := httptest.NewRequest(http.MethodGet, "/api/skd-config", nil)
+	otherReq.RemoteAddr = "203.0.113.51:12345"
+	otherRec := httptest.NewRecorder()
+	handler.ServeHTTP(otherRec, otherReq)
+	if otherRec.Code != http.StatusOK {
+		t.Fatalf("expected different IP to be allowed, got %d", otherRec.Code)
+	}
+
+	// Login limit must return Retry-After without blocking register from the same IP.
+	for i := 0; i < authRateLimitPerMinute; i++ {
+		lReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"email":"x@example.com","password":"wrongpassword"}`))
+		lReq.Header.Set("Content-Type", "application/json")
+		lReq.RemoteAddr = "203.0.113.60:22222"
+		lRec := httptest.NewRecorder()
+		handler.ServeHTTP(lRec, lReq)
+	}
+	loginBlockedReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"email":"x@example.com","password":"wrongpassword"}`))
+	loginBlockedReq.Header.Set("Content-Type", "application/json")
+	loginBlockedReq.RemoteAddr = "203.0.113.60:22222"
+	loginBlockedRec := httptest.NewRecorder()
+	handler.ServeHTTP(loginBlockedRec, loginBlockedReq)
+	if loginBlockedRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 on login limit, got %d", loginBlockedRec.Code)
+	}
+	if loginBlockedRec.Header().Get("Retry-After") == "" {
+		t.Fatalf("expected Retry-After header on login 429 response")
+	}
+
+	regReq := httptest.NewRequest(http.MethodPost, "/api/auth/register", strings.NewReader(`{"name":"Baru","email":"baru-rl@example.com","password":"password123"}`))
+	regReq.Header.Set("Content-Type", "application/json")
+	regReq.RemoteAddr = "203.0.113.60:22222"
+	regRec := httptest.NewRecorder()
+	handler.ServeHTTP(regRec, regReq)
+	if regRec.Code != http.StatusCreated {
+		t.Fatalf("expected register to use separate bucket and return 201, got %d: %s", regRec.Code, regRec.Body.String())
+	}
+}
+
+func TestAdminCreateQuestionAutoGeneratesUniqueID(t *testing.T) {
+	fs := newFakeStore()
+	fs.sessionsByTok[auth.HashToken("sa-tok")] = auth.User{ID: "sa-1", Name: "Super", Email: "sa@example.com", RoleID: auth.RoleIDSuperAdmin, Role: auth.RoleSuperAdmin}
+	handler := newTestHandler(fs)
+
+	body := `{"category":"TWK","topic":"Pancasila","difficulty":"easy","prompt":"Apa lambang negara Indonesia yang sah?","options":[{"key":"A","text":"Garuda Pancasila","score":5},{"key":"B","text":"Bintang","score":0},{"key":"C","text":"Rantai","score":0},{"key":"D","text":"Pohon Beringin","score":0},{"key":"E","text":"Padi dan Kapas","score":0}],"explanation":"Lambang negara Indonesia adalah Garuda Pancasila."}`
+
+	createOne := func() string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/admin/questions", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sa-tok"})
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("expected 201 creating question without id, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var env struct {
+			Data struct {
+				Question struct {
+					ID string `json:"id"`
+				} `json:"question"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("invalid json response: %v", err)
+		}
+		if !questionIDPattern.MatchString(env.Data.Question.ID) {
+			t.Fatalf("generated id %q does not match questionIDPattern", env.Data.Question.ID)
+		}
+		return env.Data.Question.ID
+	}
+
+	id1 := createOne()
+	id2 := createOne()
+	if id1 == id2 {
+		t.Fatalf("expected unique generated IDs, got %q twice", id1)
 	}
 }

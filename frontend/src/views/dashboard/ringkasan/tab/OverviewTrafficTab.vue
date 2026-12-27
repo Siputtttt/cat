@@ -66,7 +66,7 @@ function shouldShowLabel(index: number, total: number): boolean {
         </div>
         <strong class="kpi-value tabular-nums">{{ formatNumber(overview.total_users) }}</strong>
         <span class="kpi-hint tabular-nums">
-          {{ overview.superadmin_count }} superadmin · {{ overview.admin_count }} admin · {{ overview.regular_user_count }} user
+          {{ overview.superadmin_count }} superadmin · {{ overview.regular_user_count }} user
         </span>
       </article>
 

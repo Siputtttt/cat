@@ -130,15 +130,13 @@ func (s *MySQLStore) GetAdminOverview(ctx context.Context, rangeKey string) (Adm
 		SELECT
 			(SELECT COUNT(*) FROM users) AS total_users,
 			(SELECT COUNT(*) FROM users WHERE role_id = ?) AS superadmin_count,
-			(SELECT COUNT(*) FROM users WHERE role_id = ?) AS admin_count,
 			(SELECT COUNT(*) FROM users WHERE role_id = ?) AS regular_user_count,
 			(SELECT COUNT(*) FROM questions WHERE deleted_at IS NULL) AS total_questions,
 			(SELECT COUNT(*) FROM exam_sessions WHERE status = 'active') AS active_sessions,
 			(SELECT COUNT(*) FROM exam_sessions WHERE status = 'finished') AS finished_sessions
-	`, auth.RoleIDSuperAdmin, auth.RoleIDAdmin, auth.RoleIDUser).Scan(
+	`, auth.RoleIDSuperAdmin, auth.RoleIDUser).Scan(
 		&ov.TotalUsers,
 		&ov.SuperAdminCount,
-		&ov.AdminCount,
 		&ov.RegularUserCount,
 		&ov.TotalQuestions,
 		&ov.ActiveSessions,

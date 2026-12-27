@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -105,7 +106,7 @@ func readJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	return nil
 }
 
-// ipRateLimiter is a lightweight fixed-window limiter for auth and submit endpoints.
+// ipRateLimiter is a lightweight fixed-window limiter keyed by client IP and scope.
 type ipRateLimiter struct {
 	mu      sync.Mutex
 	maxReqs int
@@ -126,7 +127,7 @@ func newIPRateLimiter(maxReqs int, window time.Duration) *ipRateLimiter {
 	}
 }
 
-func (rl *ipRateLimiter) allow(key string) bool {
+func (rl *ipRateLimiter) allow(key string) (bool, time.Duration) {
 	now := time.Now()
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
@@ -142,14 +143,38 @@ func (rl *ipRateLimiter) allow(key string) bool {
 	entry, ok := rl.entries[key]
 	if !ok || now.After(entry.resetAt) {
 		rl.entries[key] = rateEntry{count: 1, resetAt: now.Add(rl.window)}
-		return true
+		return true, 0
 	}
 	if entry.count >= rl.maxReqs {
-		return false
+		return false, entry.resetAt.Sub(now)
 	}
 	entry.count++
 	rl.entries[key] = entry
-	return true
+	return true, 0
+}
+
+func rejectRateLimited(w http.ResponseWriter, r *http.Request, retryAfter time.Duration, message string) {
+	markTrafficRateLimited(r)
+	secs := int((retryAfter + time.Second - 1) / time.Second)
+	if secs < 1 {
+		secs = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	writeError(w, http.StatusTooManyRequests, ErrCodeTooManyRequests, message)
+}
+
+func withRateLimit(limiter *ipRateLimiter, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if limiter == nil || r.Method == http.MethodOptions || r.URL.Path == "/api/health" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if ok, retryAfter := limiter.allow("global:" + clientIP(r)); !ok {
+			rejectRateLimited(w, r, retryAfter, "Terlalu banyak permintaan. Coba lagi sebentar.")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func clientIP(r *http.Request) string {

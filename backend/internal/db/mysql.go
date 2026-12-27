@@ -58,8 +58,9 @@ func ApplySQLFile(ctx context.Context, conn *sql.DB, filePath string) error {
 	return nil
 }
 
-// EnsureRolesSchema ensures the normalized roles table exists, seeds default roles
-// (1=superadmin, 2=admin, 3=user), migrates legacy users.role ENUM values into users.role_id,
+// EnsureRolesSchema ensures the normalized roles table exists with two roles
+// (1=superadmin, 2=user), migrates legacy 3-role setups (demoting 'admin' to 'user'
+// and renumbering user role_id 3 -> 2), migrates legacy users.role ENUM values,
 // drops the redundant users.role column, and adds the fk_users_role foreign key constraint.
 func EnsureRolesSchema(ctx context.Context, conn *sql.DB) error {
 	if _, err := conn.ExecContext(ctx, `
@@ -75,19 +76,6 @@ func EnsureRolesSchema(ctx context.Context, conn *sql.DB) error {
 		return fmt.Errorf("create roles table: %w", err)
 	}
 
-	if _, err := conn.ExecContext(ctx, `
-		INSERT INTO roles (id, code, name, description) VALUES
-			(1, 'superadmin', 'Super Admin', 'Akses penuh termasuk monitoring trafik, keamanan, pengguna, bank soal, dan pengaturan SKD.'),
-			(2, 'admin', 'Admin', 'Fokus mengelola bank soal TWK, TIU, dan TKP.'),
-			(3, 'user', 'User', 'Peserta latihan dan tryout SKD.')
-		ON DUPLICATE KEY UPDATE
-			code = VALUES(code),
-			name = VALUES(name),
-			description = VALUES(description)
-	`); err != nil {
-		return fmt.Errorf("seed roles table: %w", err)
-	}
-
 	hasRoleID, err := columnExists(ctx, conn, "users", "role_id")
 	if err != nil {
 		return err
@@ -95,10 +83,28 @@ func EnsureRolesSchema(ctx context.Context, conn *sql.DB) error {
 	if !hasRoleID {
 		if _, err := conn.ExecContext(ctx, `
 			ALTER TABLE users
-			ADD COLUMN role_id TINYINT UNSIGNED NOT NULL DEFAULT 3 AFTER email
+			ADD COLUMN role_id TINYINT UNSIGNED NOT NULL DEFAULT 2 AFTER email
 		`); err != nil {
 			return fmt.Errorf("add users.role_id column: %w", err)
 		}
+	}
+
+	// Safely migrate legacy 3-role data before seeding (1=superadmin, 2=user)
+	// so UNIQUE(code) never collides during id=2/id=3 transition.
+	if err := migrateLegacyThreeRoles(ctx, conn); err != nil {
+		return err
+	}
+
+	if _, err := conn.ExecContext(ctx, `
+		INSERT INTO roles (id, code, name, description) VALUES
+			(1, 'superadmin', 'Super Admin', 'Akses penuh termasuk monitoring trafik, keamanan, pengguna, bank soal, dan pengaturan SKD.'),
+			(2, 'user', 'User', 'Peserta latihan dan tryout SKD.')
+		ON DUPLICATE KEY UPDATE
+			code = VALUES(code),
+			name = VALUES(name),
+			description = VALUES(description)
+	`); err != nil {
+		return fmt.Errorf("seed roles table: %w", err)
 	}
 
 	hasLegacyRole, err := columnExists(ctx, conn, "users", "role")
@@ -110,14 +116,32 @@ func EnsureRolesSchema(ctx context.Context, conn *sql.DB) error {
 			UPDATE users
 			SET role_id = CASE
 				WHEN CAST(role AS CHAR) = 'superadmin' THEN 1
-				WHEN CAST(role AS CHAR) = 'admin' THEN 2
-				ELSE 3
+				ELSE 2
 			END
 		`); err != nil {
 			return fmt.Errorf("migrate users.role values to role_id: %w", err)
 		}
 		if _, err := conn.ExecContext(ctx, `ALTER TABLE users DROP COLUMN role`); err != nil {
 			return fmt.Errorf("drop legacy users.role column: %w", err)
+		}
+	}
+
+	var roleDefault sql.NullString
+	if err := conn.QueryRowContext(ctx, `
+		SELECT COLUMN_DEFAULT
+		FROM information_schema.COLUMNS
+		WHERE TABLE_SCHEMA = DATABASE()
+		  AND TABLE_NAME = 'users'
+		  AND COLUMN_NAME = 'role_id'
+	`).Scan(&roleDefault); err != nil {
+		return fmt.Errorf("inspect users.role_id default: %w", err)
+	}
+	if !roleDefault.Valid || roleDefault.String != "2" {
+		if _, err := conn.ExecContext(ctx, `
+			ALTER TABLE users
+			MODIFY COLUMN role_id TINYINT UNSIGNED NOT NULL DEFAULT 2
+		`); err != nil {
+			return fmt.Errorf("set users.role_id default to 2: %w", err)
 		}
 	}
 
@@ -143,6 +167,39 @@ func EnsureRolesSchema(ctx context.Context, conn *sql.DB) error {
 			ON UPDATE CASCADE ON DELETE RESTRICT
 		`); err != nil {
 			return fmt.Errorf("add fk_users_role constraint: %w", err)
+		}
+	}
+	return nil
+}
+
+func migrateLegacyThreeRoles(ctx context.Context, conn *sql.DB) error {
+	var adminRoleID sql.NullInt64
+	var userRoleID sql.NullInt64
+
+	if err := conn.QueryRowContext(ctx, `SELECT id FROM roles WHERE code = 'admin' LIMIT 1`).Scan(&adminRoleID); err != nil && err != sql.ErrNoRows {
+		return fmt.Errorf("lookup legacy admin role: %w", err)
+	}
+	if err := conn.QueryRowContext(ctx, `SELECT id FROM roles WHERE code = 'user' LIMIT 1`).Scan(&userRoleID); err != nil && err != sql.ErrNoRows {
+		return fmt.Errorf("lookup user role: %w", err)
+	}
+
+	if adminRoleID.Valid {
+		targetUserID := int64(2)
+		if userRoleID.Valid {
+			targetUserID = userRoleID.Int64
+		}
+		if _, err := conn.ExecContext(ctx, `UPDATE users SET role_id = ? WHERE role_id = ?`, targetUserID, adminRoleID.Int64); err != nil {
+			return fmt.Errorf("reassign legacy admin users to user role: %w", err)
+		}
+		if _, err := conn.ExecContext(ctx, `DELETE FROM roles WHERE id = ? AND code = 'admin'`, adminRoleID.Int64); err != nil {
+			return fmt.Errorf("delete legacy admin role: %w", err)
+		}
+	}
+
+	if userRoleID.Valid && userRoleID.Int64 != 2 {
+		// fk_users_role uses ON UPDATE CASCADE, so users.role_id updates automatically.
+		if _, err := conn.ExecContext(ctx, `UPDATE roles SET id = 2 WHERE id = ? AND code = 'user'`, userRoleID.Int64); err != nil {
+			return fmt.Errorf("renumber user role id to 2: %w", err)
 		}
 	}
 	return nil
@@ -385,7 +442,9 @@ func EnsureQuestionsSoftDeleteSchema(ctx context.Context, conn *sql.DB) error {
 	return nil
 }
 
-// EnsureQuestionPackagesSchema idempotently creates the question_packages table.
+// EnsureQuestionPackagesSchema idempotently creates the question_packages table
+// and ensures is_active supports the 3-state review workflow (0=pending, 1=active, 2=revision)
+// with default 0 and optional review_note feedback column.
 func EnsureQuestionPackagesSchema(ctx context.Context, conn *sql.DB) error {
 	if _, err := conn.ExecContext(ctx, `
 		CREATE TABLE IF NOT EXISTS question_packages (
@@ -398,7 +457,8 @@ func EnsureQuestionPackagesSchema(ctx context.Context, conn *sql.DB) error {
 			twk_count INT NOT NULL DEFAULT 0,
 			tiu_count INT NOT NULL DEFAULT 0,
 			tkp_count INT NOT NULL DEFAULT 0,
-			is_active TINYINT(1) NOT NULL DEFAULT 1,
+			is_active TINYINT UNSIGNED NOT NULL DEFAULT 0,
+			review_note VARCHAR(500) NULL,
 			deleted_at DATETIME(3) NULL,
 			created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
 			KEY idx_qpackages_user_id (user_id),
@@ -407,6 +467,114 @@ func EnsureQuestionPackagesSchema(ctx context.Context, conn *sql.DB) error {
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 	`); err != nil {
 		return fmt.Errorf("create question_packages table: %w", err)
+	}
+
+	var colType string
+	var colDefault sql.NullString
+	err := conn.QueryRowContext(ctx, `
+		SELECT COLUMN_TYPE, COLUMN_DEFAULT
+		FROM information_schema.COLUMNS
+		WHERE TABLE_SCHEMA = DATABASE()
+		  AND TABLE_NAME = 'question_packages'
+		  AND COLUMN_NAME = 'is_active'
+	`).Scan(&colType, &colDefault)
+	if err != nil {
+		return fmt.Errorf("inspect question_packages.is_active column: %w", err)
+	}
+	if strings.ToLower(colType) != "tinyint unsigned" || !colDefault.Valid || colDefault.String != "0" {
+		if _, err := conn.ExecContext(ctx, `
+			ALTER TABLE question_packages
+			MODIFY COLUMN is_active TINYINT UNSIGNED NOT NULL DEFAULT 0
+		`); err != nil {
+			return fmt.Errorf("alter question_packages.is_active column to 3-state review status: %w", err)
+		}
+	}
+
+	hasReviewNote, err := columnExists(ctx, conn, "question_packages", "review_note")
+	if err != nil {
+		return err
+	}
+	if !hasReviewNote {
+		if _, err := conn.ExecContext(ctx, `
+			ALTER TABLE question_packages
+			ADD COLUMN review_note VARCHAR(500) NULL AFTER is_active
+		`); err != nil {
+			return fmt.Errorf("add question_packages.review_note column: %w", err)
+		}
+	}
+	return nil
+}
+
+// EnsureActiveTryoutPackageSchema idempotently adds skd_configs.active_package_id
+// and exam_sessions.package_id with foreign keys and leaderboard index.
+func EnsureActiveTryoutPackageSchema(ctx context.Context, conn *sql.DB) error {
+	hasActivePkg, err := columnExists(ctx, conn, "skd_configs", "active_package_id")
+	if err != nil {
+		return err
+	}
+	if !hasActivePkg {
+		if _, err := conn.ExecContext(ctx, `
+			ALTER TABLE skd_configs
+			ADD COLUMN active_package_id VARCHAR(36) NULL AFTER tkp_pg
+		`); err != nil {
+			return fmt.Errorf("add skd_configs.active_package_id column: %w", err)
+		}
+	}
+
+	hasCfgFK, err := constraintExists(ctx, conn, "skd_configs", "fk_skd_configs_active_package")
+	if err != nil {
+		return err
+	}
+	if !hasCfgFK {
+		if _, err := conn.ExecContext(ctx, `
+			ALTER TABLE skd_configs
+			ADD CONSTRAINT fk_skd_configs_active_package
+			FOREIGN KEY (active_package_id) REFERENCES question_packages (id)
+			ON UPDATE CASCADE ON DELETE SET NULL
+		`); err != nil {
+			return fmt.Errorf("add fk_skd_configs_active_package: %w", err)
+		}
+	}
+
+	hasSessionPkg, err := columnExists(ctx, conn, "exam_sessions", "package_id")
+	if err != nil {
+		return err
+	}
+	if !hasSessionPkg {
+		if _, err := conn.ExecContext(ctx, `
+			ALTER TABLE exam_sessions
+			ADD COLUMN package_id VARCHAR(36) NULL AFTER config_code
+		`); err != nil {
+			return fmt.Errorf("add exam_sessions.package_id column: %w", err)
+		}
+	}
+
+	hasSessionIdx, err := indexExists(ctx, conn, "exam_sessions", "idx_exam_sessions_package_lb")
+	if err != nil {
+		return err
+	}
+	if !hasSessionIdx {
+		if _, err := conn.ExecContext(ctx, `
+			ALTER TABLE exam_sessions
+			ADD KEY idx_exam_sessions_package_lb (mode, package_id, status, passed, total_score, finished_at)
+		`); err != nil {
+			return fmt.Errorf("add idx_exam_sessions_package_lb: %w", err)
+		}
+	}
+
+	hasSessionFK, err := constraintExists(ctx, conn, "exam_sessions", "fk_exam_sessions_package")
+	if err != nil {
+		return err
+	}
+	if !hasSessionFK {
+		if _, err := conn.ExecContext(ctx, `
+			ALTER TABLE exam_sessions
+			ADD CONSTRAINT fk_exam_sessions_package
+			FOREIGN KEY (package_id) REFERENCES question_packages (id)
+			ON UPDATE CASCADE ON DELETE SET NULL
+		`); err != nil {
+			return fmt.Errorf("add fk_exam_sessions_package: %w", err)
+		}
 	}
 	return nil
 }

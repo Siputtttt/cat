@@ -6,7 +6,7 @@ export type ViewMode = 'user' | 'admin'
 const VIEW_MODE_KEY = 'tes-casn-view-mode'
 const USER_CACHE_KEY = 'tes-casn-user-cache'
 const AUTH_CACHE_TTL_MS = 5 * 60 * 1000 // 5 menit
-const VALID_ROLES = new Set<UserRole>(['superadmin', 'admin', 'user'])
+const VALID_ROLES = new Set<UserRole>(['superadmin', 'user'])
 
 interface CachedAuth {
   user: User
@@ -59,12 +59,9 @@ const storedViewMode = ref<ViewMode>(
 )
 
 export const isSuperAdmin = computed(() => currentUser.value?.role === 'superadmin')
-export const isAdmin = computed(
-  () => currentUser.value?.role === 'admin' || currentUser.value?.role === 'superadmin',
-)
 
 /** Active UI mode for navigation. Regular users are always locked to 'user'. */
-export const activeMode = computed<ViewMode>(() => (isAdmin.value ? storedViewMode.value : 'user'))
+export const activeMode = computed<ViewMode>(() => (isSuperAdmin.value ? storedViewMode.value : 'user'))
 
 let pendingLoad: Promise<void> | null = null
 
@@ -99,14 +96,14 @@ export function setCurrentUser(user: User | null) {
   currentUser.value = user
   authLoaded.value = true
   writeCachedUser(user)
-  if (!user || (user.role !== 'admin' && user.role !== 'superadmin')) {
+  if (!user || user.role !== 'superadmin') {
     storedViewMode.value = 'user'
     localStorage.setItem(VIEW_MODE_KEY, 'user')
   }
 }
 
 export function setViewMode(mode: ViewMode) {
-  if (!isAdmin.value) {
+  if (!isSuperAdmin.value) {
     storedViewMode.value = 'user'
     localStorage.setItem(VIEW_MODE_KEY, 'user')
     return

@@ -15,7 +15,7 @@ import (
 
 func main() {
 	filePath := flag.String("file", "data/sample_questions.json", "Path to validated CPNS question bank JSON")
-	ownerRole := flag.String("owner-role", "", "Optional role code (e.g. superadmin, admin) to assign as user_id for imported questions")
+	ownerRole := flag.String("owner-role", "", "Optional role code (e.g. superadmin, user) to assign as user_id for imported questions")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))

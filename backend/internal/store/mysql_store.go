@@ -17,7 +17,10 @@ import (
 	"github.com/Siputtttt/cat/backend/internal/domain"
 )
 
-const defaultConfigCode = "umum"
+const (
+	defaultConfigCode = "umum"
+	maxScorePerItem   = 5
+)
 
 // MySQLStore implements persistence for users, question banks, exams, and leaderboard.
 type MySQLStore struct {
@@ -53,10 +56,23 @@ func (s *MySQLStore) GetSKDConfig(ctx context.Context, code string) (SKDConfig, 
 	}
 	var cfgCode, formation string
 	var duration, twkCount, twkPG, tiuCount, tiuPG, tkpCount, tkpPG int
+	var activePkgID, activePkgTitle sql.NullString
+	var updatedAt sql.NullTime
 	err := s.db.QueryRowContext(ctx, `
-		SELECT code, formation, duration_minutes, twk_count, twk_pg, tiu_count, tiu_pg, tkp_count, tkp_pg
-		FROM skd_configs WHERE code = ?
-	`, code).Scan(&cfgCode, &formation, &duration, &twkCount, &twkPG, &tiuCount, &tiuPG, &tkpCount, &tkpPG)
+		SELECT sc.code, sc.formation, sc.duration_minutes,
+		       sc.twk_count, sc.twk_pg, sc.tiu_count, sc.tiu_pg, sc.tkp_count, sc.tkp_pg,
+		       qp.id, qp.title, sc.updated_at
+		FROM skd_configs sc
+		LEFT JOIN question_packages qp
+		       ON qp.id = sc.active_package_id
+		      AND qp.is_active = 1
+		      AND qp.deleted_at IS NULL
+		WHERE sc.code = ?
+	`, code).Scan(
+		&cfgCode, &formation, &duration,
+		&twkCount, &twkPG, &tiuCount, &tiuPG, &tkpCount, &tkpPG,
+		&activePkgID, &activePkgTitle, &updatedAt,
+	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SKDConfig{}, ErrNotFound
 	}
@@ -64,18 +80,35 @@ func (s *MySQLStore) GetSKDConfig(ctx context.Context, code string) (SKDConfig, 
 		return SKDConfig{}, err
 	}
 
+	var activePkgIDPtr, activePkgTitlePtr *string
+	if activePkgID.Valid && activePkgTitle.Valid {
+		id := activePkgID.String
+		title := activePkgTitle.String
+		activePkgIDPtr = &id
+		activePkgTitlePtr = &title
+	}
+
+	var updatedPtr *time.Time
+	if updatedAt.Valid {
+		t := updatedAt.Time
+		updatedPtr = &t
+	}
+
 	return SKDConfig{
-		Code:            cfgCode,
-		Formation:       formation,
-		DurationMinutes: duration,
-		TotalQuestions:  twkCount + tiuCount + tkpCount,
-		TotalMaxScore:   (twkCount * 5) + (tiuCount * 5) + (tkpCount * 5),
+		Code:               cfgCode,
+		Formation:          formation,
+		DurationMinutes:    duration,
+		TotalQuestions:     twkCount + tiuCount + tkpCount,
+		TotalMaxScore:      (twkCount * maxScorePerItem) + (tiuCount * maxScorePerItem) + (tkpCount * maxScorePerItem),
+		ActivePackageID:    activePkgIDPtr,
+		ActivePackageTitle: activePkgTitlePtr,
+		UpdatedAt:          updatedPtr,
 		Subtests: []SubtestConfig{
 			{
 				Code:          domain.CategoryTWK,
 				Name:          "Tes Wawasan Kebangsaan",
 				QuestionCount: twkCount,
-				MaxScore:      twkCount * 5,
+				MaxScore:      twkCount * maxScorePerItem,
 				PassingGrade:  twkPG,
 				ScoringRule:   "Benar +5, Salah/Kosong 0",
 			},
@@ -83,7 +116,7 @@ func (s *MySQLStore) GetSKDConfig(ctx context.Context, code string) (SKDConfig, 
 				Code:          domain.CategoryTIU,
 				Name:          "Tes Intelegensia Umum",
 				QuestionCount: tiuCount,
-				MaxScore:      tiuCount * 5,
+				MaxScore:      tiuCount * maxScorePerItem,
 				PassingGrade:  tiuPG,
 				ScoringRule:   "Benar +5, Salah/Kosong 0",
 			},
@@ -91,12 +124,56 @@ func (s *MySQLStore) GetSKDConfig(ctx context.Context, code string) (SKDConfig, 
 				Code:          domain.CategoryTKP,
 				Name:          "Tes Karakteristik Pribadi",
 				QuestionCount: tkpCount,
-				MaxScore:      tkpCount * 5,
+				MaxScore:      tkpCount * maxScorePerItem,
 				PassingGrade:  tkpPG,
 				ScoringRule:   "Skala 1–5, Kosong 0",
 			},
 		},
 	}, nil
+}
+
+// UpdateSKDConfig updates the target SKD configuration row and returns the refreshed config.
+func (s *MySQLStore) UpdateSKDConfig(ctx context.Context, code string, in SKDConfigUpdate) (SKDConfig, error) {
+	if code == "" {
+		code = defaultConfigCode
+	}
+	var activePkgVal sql.NullString
+	if in.ActivePackageID != nil {
+		trimmed := strings.TrimSpace(*in.ActivePackageID)
+		if trimmed != "" {
+			var foundID string
+			err := s.db.QueryRowContext(ctx, `
+				SELECT id
+				FROM question_packages
+				WHERE id = ? AND is_active = 1 AND deleted_at IS NULL
+			`, trimmed).Scan(&foundID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return SKDConfig{}, ErrInvalidInput
+			}
+			if err != nil {
+				return SKDConfig{}, err
+			}
+			activePkgVal = sql.NullString{String: foundID, Valid: true}
+		}
+	}
+
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE skd_configs
+		SET formation = ?,
+		    duration_minutes = ?,
+		    twk_count = ?,
+		    twk_pg = ?,
+		    tiu_count = ?,
+		    tiu_pg = ?,
+		    tkp_count = ?,
+		    tkp_pg = ?,
+		    active_package_id = ?
+		WHERE code = ?
+	`, in.Formation, in.DurationMinutes, in.TWKCount, in.TWKPG, in.TIUCount, in.TIUPG, in.TKPCount, in.TKPPG, activePkgVal, code)
+	if err != nil {
+		return SKDConfig{}, err
+	}
+	return s.GetSKDConfig(ctx, code)
 }
 
 func (s *MySQLStore) SeedQuestions(ctx context.Context, questions []domain.QuestionInput) error {
@@ -172,9 +249,9 @@ func (s *MySQLStore) CreateUser(ctx context.Context, name, email, passwordHash s
 	return auth.User{ID: id, Name: name, Email: email, RoleID: auth.RoleIDUser, Role: auth.RoleUser, CreatedAt: now}, nil
 }
 
-// EnsurePrivilegedUser creates a superadmin/admin account if missing, or updates its role_id if needed.
+// EnsurePrivilegedUser creates a superadmin account if missing, or updates its role_id if needed.
 func (s *MySQLStore) EnsurePrivilegedUser(ctx context.Context, name, email, passwordHash, role string) error {
-	if !auth.IsAdminRole(role) {
+	if !auth.IsSuperAdminRole(role) {
 		return ErrInvalidInput
 	}
 	roleID, ok := auth.RoleIDByCode(role)
@@ -425,6 +502,7 @@ func (s *MySQLStore) CreateExamSession(ctx context.Context, params CreateSession
 	var title string
 	var durationMinutes int
 	var catFilter sql.NullString
+	var packageID sql.NullString
 	pg := domain.PassingGrades{
 		TWK: cfg.Subtests[0].PassingGrade,
 		TIU: cfg.Subtests[1].PassingGrade,
@@ -433,30 +511,64 @@ func (s *MySQLStore) CreateExamSession(ctx context.Context, params CreateSession
 
 	switch params.Mode {
 	case domain.ModeTryoutSKD:
-		for _, sub := range cfg.Subtests {
-			ids, err := pickRandomQuestions(ctx, tx, sub.Code, sub.QuestionCount)
+		explicitPkgID := strings.TrimSpace(params.PackageID)
+		targetPkgID := explicitPkgID
+		if targetPkgID == "" && cfg.ActivePackageID != nil && *cfg.ActivePackageID != "" {
+			targetPkgID = *cfg.ActivePackageID
+		}
+		if targetPkgID != "" {
+			pkgTitle, pkgDuration, pkgQIDs, err := loadActivePackageQuestionsTx(ctx, tx, targetPkgID)
 			if err != nil {
+				if errors.Is(err, ErrNotFound) && explicitPkgID == "" {
+					return SessionSummary{}, ErrNoQuestions
+				}
 				return SessionSummary{}, err
 			}
-			questionIDs = append(questionIDs, ids...)
-		}
-		if len(questionIDs) == 0 {
-			return SessionSummary{}, ErrNoQuestions
-		}
-		// Scale passing grades proportionally only when starter bank is smaller than full 110-question SKD.
-		if len(questionIDs) < cfg.TotalQuestions {
-			pg = scalePassingGrades(ctx, tx, questionIDs, pg, cfg)
-			title = fmt.Sprintf("Tryout SKD Mini (%d Soal)", len(questionIDs))
-			durationMinutes = max(10, (len(questionIDs)*cfg.DurationMinutes)/cfg.TotalQuestions)
-			if durationMinutes < 25 {
-				durationMinutes = 25
+			if len(pkgQIDs) == 0 {
+				return SessionSummary{}, ErrNoQuestions
+			}
+			questionIDs = pkgQIDs
+			packageID = sql.NullString{String: targetPkgID, Valid: true}
+			title = clampRunes(fmt.Sprintf("Tryout SKD: %s", pkgTitle), 160)
+			baseDuration := cfg.DurationMinutes
+			if pkgDuration >= 10 && pkgDuration <= 300 {
+				baseDuration = pkgDuration
+			}
+			if len(questionIDs) < cfg.TotalQuestions {
+				pg = scalePassingGrades(ctx, tx, questionIDs, pg, cfg)
+				durationMinutes = max(25, (len(questionIDs)*baseDuration)/cfg.TotalQuestions)
+			} else {
+				durationMinutes = baseDuration
 			}
 		} else {
-			title = "Tryout SKD Penuh"
-			durationMinutes = cfg.DurationMinutes
+			for _, sub := range cfg.Subtests {
+				ids, err := pickRandomQuestions(ctx, tx, sub.Code, sub.QuestionCount)
+				if err != nil {
+					return SessionSummary{}, err
+				}
+				questionIDs = append(questionIDs, ids...)
+			}
+			if len(questionIDs) == 0 {
+				return SessionSummary{}, ErrNoQuestions
+			}
+			// Scale passing grades proportionally only when starter bank is smaller than full 110-question SKD.
+			if len(questionIDs) < cfg.TotalQuestions {
+				pg = scalePassingGrades(ctx, tx, questionIDs, pg, cfg)
+				title = fmt.Sprintf("Tryout SKD Mini (%d Soal)", len(questionIDs))
+				durationMinutes = max(10, (len(questionIDs)*cfg.DurationMinutes)/cfg.TotalQuestions)
+				if durationMinutes < 25 {
+					durationMinutes = 25
+				}
+			} else {
+				title = "Tryout SKD Penuh"
+				durationMinutes = cfg.DurationMinutes
+			}
 		}
 
 	case domain.ModePractice:
+		if strings.TrimSpace(params.PackageID) != "" {
+			return SessionSummary{}, ErrInvalidInput
+		}
 		if !domain.IsValidCategory(params.CategoryFilter) {
 			return SessionSummary{}, ErrInvalidInput
 		}
@@ -499,11 +611,11 @@ func (s *MySQLStore) CreateExamSession(ctx context.Context, params CreateSession
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO exam_sessions (
-			id, user_id, config_code, mode, category_filter, title, status,
+			id, user_id, config_code, package_id, mode, category_filter, title, status,
 			total_questions, duration_minutes, started_at, expires_at,
 			twk_pg, tiu_pg, tkp_pg
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, sessionID, params.UserID, defaultConfigCode, params.Mode, catFilter, title,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, sessionID, params.UserID, defaultConfigCode, packageID, params.Mode, catFilter, title,
 		domain.StatusActive, len(questionIDs), durationMinutes, now, expiresAt,
 		pg.TWK, pg.TIU, pg.TKP)
 	if err != nil {
@@ -529,8 +641,14 @@ func (s *MySQLStore) CreateExamSession(ctx context.Context, params CreateSession
 		v := catFilter.String
 		cf = &v
 	}
+	var pkgPtr *string
+	if packageID.Valid {
+		v := packageID.String
+		pkgPtr = &v
+	}
 	return SessionSummary{
 		ID:              sessionID,
+		PackageID:       pkgPtr,
 		Mode:            params.Mode,
 		CategoryFilter:  cf,
 		Title:           title,
@@ -541,6 +659,78 @@ func (s *MySQLStore) CreateExamSession(ctx context.Context, params CreateSession
 		ExpiresAt:       expiresAt,
 		PassingGrades:   pg,
 	}, nil
+}
+
+func loadActivePackageQuestionsTx(ctx context.Context, tx *sql.Tx, packageID string) (string, int, []string, error) {
+	var title string
+	var durationMinutes int
+	var rawIDs []byte
+	err := tx.QueryRowContext(ctx, `
+		SELECT title, duration_minutes, question_ids
+		FROM question_packages
+		WHERE id = ? AND is_active = 1 AND deleted_at IS NULL
+	`, packageID).Scan(&title, &durationMinutes, &rawIDs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, nil, ErrNotFound
+	}
+	if err != nil {
+		return "", 0, nil, err
+	}
+
+	var qids []string
+	if len(rawIDs) > 0 {
+		if err := json.Unmarshal(rawIDs, &qids); err != nil {
+			return "", 0, nil, err
+		}
+	}
+	if len(qids) == 0 {
+		return title, durationMinutes, nil, nil
+	}
+
+	// Verify questions still exist (not soft-deleted) while preserving package order.
+	placeholders, args := buildIDPlaceholders(qids)
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id FROM questions
+		WHERE id IN (`+placeholders+`) AND deleted_at IS NULL
+	`, args...)
+	if err != nil {
+		return "", 0, nil, err
+	}
+	defer rows.Close()
+
+	validSet := make(map[string]struct{}, len(qids))
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return "", 0, nil, err
+		}
+		validSet[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return "", 0, nil, err
+	}
+
+	filtered := make([]string, 0, len(validSet))
+	seen := make(map[string]struct{}, len(validSet))
+	for _, id := range qids {
+		if _, ok := validSet[id]; !ok {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		filtered = append(filtered, id)
+	}
+	return title, durationMinutes, filtered, nil
+}
+
+func clampRunes(s string, maxLen int) string {
+	runes := []rune(s)
+	if len(runes) <= maxLen {
+		return s
+	}
+	return string(runes[:maxLen])
 }
 
 func pickRandomQuestions(ctx context.Context, tx *sql.Tx, category string, limit int) ([]string, error) {
@@ -592,7 +782,7 @@ func (s *MySQLStore) ListUserSessions(ctx context.Context, userID string, limit 
 		limit = 20
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, mode, category_filter, title, status, total_questions, duration_minutes,
+		SELECT id, package_id, mode, category_filter, title, status, total_questions, duration_minutes,
 		       started_at, expires_at, finished_at,
 		       twk_score, tiu_score, tkp_score, total_score, passed,
 		       twk_pg, tiu_pg, tkp_pg
@@ -885,12 +1075,40 @@ func (s *MySQLStore) SubmitSession(ctx context.Context, sessionID, userID string
 	return summary, err
 }
 
-func (s *MySQLStore) GetLeaderboard(ctx context.Context, mode string, limit int, currentUserID string) (LeaderboardResponse, error) {
+func (s *MySQLStore) GetLeaderboard(ctx context.Context, mode, packageFilter string, limit int, currentUserID string) (LeaderboardResponse, error) {
 	if mode != domain.ModeTryoutSKD && mode != domain.ModePractice {
 		mode = domain.ModeTryoutSKD
 	}
 	if limit <= 0 || limit > 100 {
 		limit = 20
+	}
+	packageFilter = strings.TrimSpace(packageFilter)
+
+	resp := LeaderboardResponse{
+		Mode:     mode,
+		Entries:  make([]LeaderboardEntry, 0),
+		Packages: make([]LeaderboardPackageOption, 0),
+	}
+
+	conds := []string{"es.mode = ?", "es.status = 'finished'", "es.finished_at IS NOT NULL"}
+	args := []any{mode}
+	if mode == domain.ModeTryoutSKD {
+		pkgs, err := s.listLeaderboardPackages(ctx)
+		if err != nil {
+			return LeaderboardResponse{}, err
+		}
+		resp.Packages = pkgs
+
+		if packageFilter == "random" {
+			conds = append(conds, "es.package_id IS NULL")
+			v := "random"
+			resp.PackageID = &v
+		} else if packageFilter != "" {
+			conds = append(conds, "es.package_id = ?")
+			args = append(args, packageFilter)
+			v := packageFilter
+			resp.PackageID = &v
+		}
 	}
 
 	// MySQL 8 window function ranks each user's single best finished attempt.
@@ -915,7 +1133,7 @@ func (s *MySQLStore) GetLeaderboard(ctx context.Context, mode string, limit int,
 				) AS rn
 			FROM exam_sessions es
 			JOIN users u ON u.id = es.user_id
-			WHERE es.mode = ? AND es.status = 'finished' AND es.finished_at IS NOT NULL
+			WHERE ` + strings.Join(conds, " AND ") + `
 		),
 		best_per_user AS (
 			SELECT
@@ -934,16 +1152,13 @@ func (s *MySQLStore) GetLeaderboard(ctx context.Context, mode string, limit int,
 		ORDER BY rank_num ASC
 	`
 
-	rows, err := s.db.QueryContext(ctx, query, mode, limit, currentUserID)
+	args = append(args, limit, currentUserID)
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return LeaderboardResponse{}, err
 	}
 	defer rows.Close()
 
-	resp := LeaderboardResponse{
-		Mode:    mode,
-		Entries: make([]LeaderboardEntry, 0),
-	}
 	for rows.Next() {
 		var e LeaderboardEntry
 		var passedInt int
@@ -968,21 +1183,58 @@ func (s *MySQLStore) GetLeaderboard(ctx context.Context, mode string, limit int,
 	return resp, rows.Err()
 }
 
+func (s *MySQLStore) listLeaderboardPackages(ctx context.Context) ([]LeaderboardPackageOption, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT
+			qp.id,
+			qp.title,
+			COUNT(DISTINCT es.user_id) AS participant_count,
+			CASE WHEN cfg.active_package_id = qp.id THEN 1 ELSE 0 END AS is_active_tryout
+		FROM question_packages qp
+		LEFT JOIN skd_configs cfg ON cfg.code = ?
+		LEFT JOIN exam_sessions es
+		       ON es.package_id = qp.id
+		      AND es.mode = 'tryout_skd'
+		      AND es.status = 'finished'
+		      AND es.finished_at IS NOT NULL
+		WHERE qp.deleted_at IS NULL
+		  AND (cfg.active_package_id = qp.id OR es.id IS NOT NULL)
+		GROUP BY qp.id, qp.title, cfg.active_package_id, qp.created_at
+		ORDER BY is_active_tryout DESC, qp.created_at DESC
+	`, defaultConfigCode)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]LeaderboardPackageOption, 0)
+	for rows.Next() {
+		var opt LeaderboardPackageOption
+		var isActiveInt int
+		if err := rows.Scan(&opt.ID, &opt.Title, &opt.ParticipantCnt, &isActiveInt); err != nil {
+			return nil, err
+		}
+		opt.IsActiveTryout = isActiveInt == 1
+		out = append(out, opt)
+	}
+	return out, rows.Err()
+}
+
 func (s *MySQLStore) loadSessionSummary(ctx context.Context, sessionID string) (SessionSummary, string, error) {
 	var item SessionSummary
 	var ownerID string
-	var catFilter sql.NullString
+	var pkgID, catFilter sql.NullString
 	var finishedAt sql.NullTime
 	var passedInt int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT user_id, id, mode, category_filter, title, status, total_questions, duration_minutes,
+		SELECT user_id, id, package_id, mode, category_filter, title, status, total_questions, duration_minutes,
 		       started_at, expires_at, finished_at,
 		       twk_score, tiu_score, tkp_score, total_score, passed,
 		       twk_pg, tiu_pg, tkp_pg
 		FROM exam_sessions
 		WHERE id = ?
 	`, sessionID).Scan(
-		&ownerID, &item.ID, &item.Mode, &catFilter, &item.Title, &item.Status,
+		&ownerID, &item.ID, &pkgID, &item.Mode, &catFilter, &item.Title, &item.Status,
 		&item.TotalQuestions, &item.DurationMinutes,
 		&item.StartedAt, &item.ExpiresAt, &finishedAt,
 		&item.TWKScore, &item.TIUScore, &item.TKPScore, &item.TotalScore, &passedInt,
@@ -993,6 +1245,10 @@ func (s *MySQLStore) loadSessionSummary(ctx context.Context, sessionID string) (
 	}
 	if err != nil {
 		return SessionSummary{}, "", err
+	}
+	if pkgID.Valid {
+		v := pkgID.String
+		item.PackageID = &v
 	}
 	if catFilter.Valid {
 		v := catFilter.String
@@ -1008,11 +1264,11 @@ func (s *MySQLStore) loadSessionSummary(ctx context.Context, sessionID string) (
 
 func scanSessionSummary(rows *sql.Rows) (SessionSummary, error) {
 	var item SessionSummary
-	var catFilter sql.NullString
+	var pkgID, catFilter sql.NullString
 	var finishedAt sql.NullTime
 	var passedInt int
 	err := rows.Scan(
-		&item.ID, &item.Mode, &catFilter, &item.Title, &item.Status,
+		&item.ID, &pkgID, &item.Mode, &catFilter, &item.Title, &item.Status,
 		&item.TotalQuestions, &item.DurationMinutes,
 		&item.StartedAt, &item.ExpiresAt, &finishedAt,
 		&item.TWKScore, &item.TIUScore, &item.TKPScore, &item.TotalScore, &passedInt,
@@ -1020,6 +1276,10 @@ func scanSessionSummary(rows *sql.Rows) (SessionSummary, error) {
 	)
 	if err != nil {
 		return SessionSummary{}, err
+	}
+	if pkgID.Valid {
+		v := pkgID.String
+		item.PackageID = &v
 	}
 	if catFilter.Valid {
 		v := catFilter.String

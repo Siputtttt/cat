@@ -18,11 +18,13 @@ import AppPagination from '../../../components/AppPagination.vue'
 import {
   api,
   ApiError,
+  QUESTION_STATUS,
   type PackagePoolQuestion,
   type QuestionCategory,
   type QuestionCategoryQuota,
   type QuestionCreatorOption,
   type QuestionPackage,
+  type QuestionStatus,
 } from '../../../lib/api'
 import { currentUser, isSuperAdmin } from '../../../lib/auth'
 import { alertError, confirmAction, toastSuccess } from '../../../lib/alert'
@@ -46,7 +48,7 @@ const bulkBusy = ref(false)
 const errorMsg = ref('')
 
 const searchQuery = ref('')
-const filterStatus = ref<'true' | 'false' | ''>('')
+const filterStatus = ref<'0' | '1' | '2' | ''>('')
 const filterUserId = ref('')
 let searchTimer: number | null = null
 
@@ -70,10 +72,21 @@ const modalFormRef = ref<HTMLFormElement | null>(null)
 const formTitle = ref('')
 const formDescription = ref('')
 const formDuration = ref(100)
-const formIsActive = ref(true)
+const formStatus = ref<QuestionStatus>(QUESTION_STATUS.PENDING)
+const formReviewNote = ref('')
+const editingInitialStatus = ref<QuestionStatus>(QUESTION_STATUS.PENDING)
+const editingReviewNote = ref<string | null>(null)
 const formSelectedQIDs = ref<string[]>([])
 const pickerTab = ref<QuestionCategory>('TWK')
 const pickerSearch = ref('')
+
+// Superadmin Review / Status Modal State (single or bulk)
+const reviewModalOpen = ref(false)
+const reviewTargetPackage = ref<QuestionPackage | null>(null)
+const reviewTargetIds = ref<string[]>([])
+const reviewStatus = ref<QuestionStatus>(QUESTION_STATUS.ACTIVE)
+const reviewNote = ref('')
+const reviewSaving = ref(false)
 
 const fieldErrors = reactive({
   title: '',
@@ -161,9 +174,19 @@ const somePageSelected = computed(
 )
 
 function roleLabel(role: string): string {
-  if (role === 'superadmin') return 'Super Admin'
-  if (role === 'admin') return 'Admin'
-  return 'User'
+  return role === 'superadmin' ? 'Super Admin' : 'User'
+}
+
+function statusLabel(status: QuestionStatus): string {
+  if (status === QUESTION_STATUS.ACTIVE) return 'Aktif'
+  if (status === QUESTION_STATUS.REVISION) return 'Perlu Revisi'
+  return 'Menunggu Cek'
+}
+
+function statusClass(status: QuestionStatus): string {
+  if (status === QUESTION_STATUS.ACTIVE) return 'is-active'
+  if (status === QUESTION_STATUS.REVISION) return 'is-revision'
+  return 'is-pending'
 }
 
 function difficultyLabel(val: string): string {
@@ -323,7 +346,10 @@ async function openCreateModal() {
   formTitle.value = ''
   formDescription.value = ''
   formDuration.value = defaultDuration.value
-  formIsActive.value = true
+  formStatus.value = isSuperAdmin.value ? QUESTION_STATUS.ACTIVE : QUESTION_STATUS.PENDING
+  formReviewNote.value = ''
+  editingInitialStatus.value = QUESTION_STATUS.PENDING
+  editingReviewNote.value = null
   formSelectedQIDs.value = []
   pickerTab.value = 'TWK'
   pickerSearch.value = ''
@@ -341,7 +367,10 @@ async function openEditModal(pkg: QuestionPackage) {
   formTitle.value = pkg.title
   formDescription.value = pkg.description
   formDuration.value = pkg.duration_minutes
-  formIsActive.value = pkg.is_active
+  formStatus.value = pkg.is_active
+  formReviewNote.value = pkg.review_note ?? ''
+  editingInitialStatus.value = pkg.is_active
+  editingReviewNote.value = pkg.review_note ?? null
   formSelectedQIDs.value = [...pkg.question_ids]
   pickerTab.value = 'TWK'
   pickerSearch.value = ''
@@ -359,7 +388,7 @@ function closeModal() {
 
 function goToQuestionsMenu() {
   shortageModalOpen.value = false
-  router.push('/admin/soal')
+  router.push(isSuperAdmin.value ? '/admin/soal' : '/dashboard/soal')
 }
 
 function isQuestionSelected(id: string): boolean {
@@ -445,16 +474,32 @@ async function submitForm() {
     description: formDescription.value.trim(),
     duration_minutes: Math.round(formDuration.value),
     question_ids: [...formSelectedQIDs.value],
-    is_active: formIsActive.value,
+    ...(isSuperAdmin.value
+      ? {
+          is_active: formStatus.value,
+          review_note:
+            formStatus.value === QUESTION_STATUS.REVISION ? formReviewNote.value.trim() : '',
+        }
+      : {}),
   }
 
   try {
     if (editingId.value) {
       await api.adminUpdatePackage(editingId.value, payload)
-      toastSuccess('Paket diperbarui', `"${payload.title}" berhasil disimpan.`)
+      toastSuccess(
+        'Paket diperbarui',
+        isSuperAdmin.value
+          ? `"${payload.title}" berhasil disimpan.`
+          : `"${payload.title}" diajukan ulang untuk pengecekan superadmin.`,
+      )
     } else {
-      await api.adminCreatePackage(payload)
-      toastSuccess('Paket ditambahkan', `"${payload.title}" berhasil dibuat.`)
+      const res = await api.adminCreatePackage(payload)
+      toastSuccess(
+        'Paket ditambahkan',
+        res.package.is_active === QUESTION_STATUS.ACTIVE
+          ? `"${payload.title}" berhasil dibuat dan aktif.`
+          : `"${payload.title}" menunggu pengecekan superadmin.`,
+      )
       offset.value = 0
     }
     saving.value = false
@@ -468,33 +513,87 @@ async function submitForm() {
   }
 }
 
-async function togglePackageStatus(pkg: QuestionPackage) {
-  if (togglingId.value) return
-  togglingId.value = pkg.id
-  const nextActive = !pkg.is_active
+function openReviewModal(pkg: QuestionPackage) {
+  if (!isSuperAdmin.value) return
+  reviewTargetPackage.value = pkg
+  reviewTargetIds.value = [pkg.id]
+  reviewStatus.value = pkg.is_active
+  reviewNote.value = pkg.review_note ?? ''
+  reviewModalOpen.value = true
+}
+
+function openBulkRevisionModal() {
+  if (!isSuperAdmin.value || selectedPkgIds.value.length === 0) return
+  reviewTargetPackage.value = null
+  reviewTargetIds.value = [...selectedPkgIds.value]
+  reviewStatus.value = QUESTION_STATUS.REVISION
+  reviewNote.value = ''
+  reviewModalOpen.value = true
+}
+
+function closeReviewModal() {
+  if (reviewSaving.value) return
+  reviewModalOpen.value = false
+  reviewTargetPackage.value = null
+  reviewTargetIds.value = []
+  reviewNote.value = ''
+}
+
+async function submitReviewStatus() {
+  if (!isSuperAdmin.value || reviewTargetIds.value.length === 0 || reviewSaving.value) return
+  const notePayload =
+    reviewStatus.value === QUESTION_STATUS.REVISION ? reviewNote.value.trim() : ''
+
+  reviewSaving.value = true
   try {
-    await api.adminSetPackageActive(pkg.id, nextActive)
-    toastSuccess(
-      nextActive ? 'Paket diaktifkan' : 'Paket dinonaktifkan',
-      `"${pkg.title}" berhasil ${nextActive ? 'diaktifkan' : 'dinonaktifkan'}.`,
-    )
+    if (reviewTargetPackage.value) {
+      const target = reviewTargetPackage.value
+      togglingId.value = target.id
+      await api.adminSetPackageStatus(target.id, reviewStatus.value, notePayload)
+      toastSuccess(
+        `Status diubah: ${statusLabel(reviewStatus.value)}`,
+        reviewStatus.value === QUESTION_STATUS.ACTIVE
+          ? `Paket "${target.title}" sudah aktif.`
+          : reviewStatus.value === QUESTION_STATUS.REVISION
+            ? `Paket "${target.title}" ditandai perlu revisi.`
+            : `Paket "${target.title}" kembali menunggu cek superadmin.`,
+      )
+    } else {
+      const res = await api.adminBulkSetPackagesStatus(
+        [...reviewTargetIds.value],
+        reviewStatus.value,
+        notePayload,
+      )
+      toastSuccess(
+        'Status diperbarui',
+        `${res.affected} paket diubah menjadi ${statusLabel(reviewStatus.value)}.`,
+      )
+      selectedPkgIds.value = []
+    }
+    reviewSaving.value = false
+    closeReviewModal()
     await fetchPackages(false)
   } catch (err) {
     const msg = err instanceof ApiError ? err.message : 'Gagal mengubah status paket.'
     alertError('Gagal Mengubah Status', msg)
   } finally {
+    reviewSaving.value = false
     togglingId.value = null
   }
 }
 
-async function bulkSetStatus(isActive: boolean) {
-  if (selectedPkgIds.value.length === 0 || bulkBusy.value) return
+async function bulkSetStatus(status: QuestionStatus) {
+  if (!isSuperAdmin.value || selectedPkgIds.value.length === 0 || bulkBusy.value) return
+  if (status === QUESTION_STATUS.REVISION) {
+    openBulkRevisionModal()
+    return
+  }
   bulkBusy.value = true
   try {
-    const res = await api.adminBulkSetPackagesActive([...selectedPkgIds.value], isActive)
+    const res = await api.adminBulkSetPackagesStatus([...selectedPkgIds.value], status)
     toastSuccess(
-      isActive ? 'Paket diaktifkan' : 'Paket dinonaktifkan',
-      `${res.affected} paket berhasil ${isActive ? 'diaktifkan' : 'dinonaktifkan'}.`,
+      'Status diperbarui',
+      `${res.affected} paket diubah menjadi ${statusLabel(status)}.`,
     )
     selectedPkgIds.value = []
     await fetchPackages(false)
@@ -576,6 +675,10 @@ function handleKeydown(e: KeyboardEvent) {
     }
     if (shortageModalOpen.value) {
       shortageModalOpen.value = false
+      return
+    }
+    if (reviewModalOpen.value && !reviewSaving.value) {
+      closeReviewModal()
       return
     }
     if (modalOpen.value && !saving.value) {
@@ -664,8 +767,9 @@ onBeforeUnmount(() => {
         @change="applyFilters"
       >
         <option value="">Semua Status</option>
-        <option value="true">Aktif</option>
-        <option value="false">Nonaktif</option>
+        <option value="0">Menunggu Cek</option>
+        <option value="1">Aktif</option>
+        <option value="2">Perlu Revisi</option>
       </select>
 
       <div v-if="isSuperAdmin" ref="creatorSelectRef" class="select-search">
@@ -788,12 +892,32 @@ onBeforeUnmount(() => {
             <strong>{{ selectedPkgIds.length }}</strong> paket dipilih
           </span>
           <div class="bulk-actions">
-            <button type="button" class="bulk-btn success" :disabled="bulkBusy" @click="bulkSetStatus(true)">
-              Aktifkan
-            </button>
-            <button type="button" class="bulk-btn" :disabled="bulkBusy" @click="bulkSetStatus(false)">
-              Nonaktifkan
-            </button>
+            <template v-if="isSuperAdmin">
+              <button
+                type="button"
+                class="bulk-btn success"
+                :disabled="bulkBusy"
+                @click="bulkSetStatus(QUESTION_STATUS.ACTIVE)"
+              >
+                Aktifkan
+              </button>
+              <button
+                type="button"
+                class="bulk-btn"
+                :disabled="bulkBusy"
+                @click="bulkSetStatus(QUESTION_STATUS.PENDING)"
+              >
+                Menunggu Cek
+              </button>
+              <button
+                type="button"
+                class="bulk-btn warn"
+                :disabled="bulkBusy"
+                @click="bulkSetStatus(QUESTION_STATUS.REVISION)"
+              >
+                Perlu Revisi
+              </button>
+            </template>
             <button type="button" class="bulk-btn danger" :disabled="bulkBusy" @click="bulkDeleteSelected">
               Hapus
             </button>
@@ -830,7 +954,8 @@ onBeforeUnmount(() => {
                 v-for="pkg in packages"
                 :key="pkg.id"
                 :class="{
-                  'row-inactive': !pkg.is_active,
+                  'row-pending': pkg.is_active === QUESTION_STATUS.PENDING,
+                  'row-revision': pkg.is_active === QUESTION_STATUS.REVISION,
                   'row-selected': selectedPkgIds.includes(pkg.id),
                 }"
               >
@@ -845,8 +970,24 @@ onBeforeUnmount(() => {
                 </td>
                 <td>
                   <div class="pkg-title-cell">
-                    <strong>{{ pkg.title }}</strong>
+                    <div class="pkg-title-row">
+                      <strong>{{ pkg.title }}</strong>
+                      <span
+                        v-if="pkg.is_active_tryout"
+                        class="tryout-active-badge"
+                        title="Paket ini sedang digunakan untuk Tryout SKD aktif"
+                      >
+                        Aktif untuk TO
+                      </span>
+                    </div>
                     <span v-if="pkg.description">{{ pkg.description }}</span>
+                    <span
+                      v-if="pkg.is_active === QUESTION_STATUS.REVISION && pkg.review_note"
+                      class="revision-inline-note"
+                      :title="pkg.review_note"
+                    >
+                      Revisi: {{ pkg.review_note }}
+                    </span>
                   </div>
                 </td>
                 <td class="nowrap">
@@ -859,15 +1000,30 @@ onBeforeUnmount(() => {
                 <td class="nowrap tabular-nums muted">{{ pkg.duration_minutes }} menit</td>
                 <td class="nowrap">
                   <button
+                    v-if="isSuperAdmin"
                     type="button"
                     class="status-toggle"
-                    :class="pkg.is_active ? 'is-active' : 'is-inactive'"
+                    :class="statusClass(pkg.is_active)"
                     :disabled="togglingId === pkg.id"
-                    @click="togglePackageStatus(pkg)"
+                    title="Klik untuk memverifikasi atau mengubah status paket"
+                    @click="openReviewModal(pkg)"
                   >
                     <span class="status-dot" aria-hidden="true"></span>
-                    <span>{{ togglingId === pkg.id ? '...' : pkg.is_active ? 'Aktif' : 'Nonaktif' }}</span>
+                    <span>{{ togglingId === pkg.id ? '...' : statusLabel(pkg.is_active) }}</span>
                   </button>
+                  <span
+                    v-else
+                    class="status-toggle is-readonly"
+                    :class="statusClass(pkg.is_active)"
+                    :title="
+                      pkg.is_active === QUESTION_STATUS.REVISION && pkg.review_note
+                        ? `Catatan revisi: ${pkg.review_note}`
+                        : statusLabel(pkg.is_active)
+                    "
+                  >
+                    <span class="status-dot" aria-hidden="true"></span>
+                    <span>{{ statusLabel(pkg.is_active) }}</span>
+                  </span>
                 </td>
                 <td v-if="isSuperAdmin" class="nowrap muted">{{ creatorLabel(pkg) }}</td>
                 <td class="actions-col">
@@ -1087,19 +1243,200 @@ onBeforeUnmount(() => {
           </div>
           <span v-if="fieldErrors.questions" class="field-error" role="alert">{{ fieldErrors.questions }}</span>
 
-          <label class="active-switch-row">
-            <input v-model="formIsActive" type="checkbox" class="active-checkbox" />
-            <span class="active-switch-copy">
-              <strong>Aktifkan paket ini</strong>
-              <small>Nonaktifkan sementara bila paket masih berupa draf atau belum siap dipublikasikan.</small>
-            </span>
-          </label>
+          <div v-if="isSuperAdmin" class="status-editor-block">
+            <span class="field-label">Status Verifikasi Paket</span>
+            <div class="status-choice-grid" role="radiogroup" aria-label="Status paket">
+              <button
+                type="button"
+                class="status-choice"
+                :class="{ active: formStatus === QUESTION_STATUS.PENDING, 'tone-pending': true }"
+                role="radio"
+                :aria-checked="formStatus === QUESTION_STATUS.PENDING"
+                @click="formStatus = QUESTION_STATUS.PENDING"
+              >
+                <strong>Menunggu Cek</strong>
+                <small>Tahan untuk dicek</small>
+              </button>
+              <button
+                type="button"
+                class="status-choice"
+                :class="{ active: formStatus === QUESTION_STATUS.ACTIVE, 'tone-active': true }"
+                role="radio"
+                :aria-checked="formStatus === QUESTION_STATUS.ACTIVE"
+                @click="formStatus = QUESTION_STATUS.ACTIVE"
+              >
+                <strong>Aktif</strong>
+                <small>Disetujui & siap dipakai</small>
+              </button>
+              <button
+                type="button"
+                class="status-choice"
+                :class="{ active: formStatus === QUESTION_STATUS.REVISION, 'tone-revision': true }"
+                role="radio"
+                :aria-checked="formStatus === QUESTION_STATUS.REVISION"
+                @click="formStatus = QUESTION_STATUS.REVISION"
+              >
+                <strong>Perlu Revisi</strong>
+                <small>Minta edit ulang</small>
+              </button>
+            </div>
+            <label v-if="formStatus === QUESTION_STATUS.REVISION" class="field">
+              <span class="field-label">Catatan Revisi (Opsional)</span>
+              <textarea
+                v-model="formReviewNote"
+                rows="2"
+                maxlength="500"
+                placeholder="Contoh: Ganti soal TIU no 5 atau sesuaikan nama dan deskripsi paket..."
+              ></textarea>
+            </label>
+          </div>
+
+          <div
+            v-else
+            class="review-info-banner"
+            :class="{
+              'is-revision': editingId && editingInitialStatus === QUESTION_STATUS.REVISION,
+              'is-pending': !editingId || editingInitialStatus === QUESTION_STATUS.PENDING,
+              'is-active': editingId && editingInitialStatus === QUESTION_STATUS.ACTIVE,
+            }"
+            role="note"
+          >
+            <template v-if="!editingId">
+              <strong>Status otomatis: Menunggu Cek Superadmin</strong>
+              <p>Paket baru harus diperiksa superadmin terlebih dahulu sebelum aktif.</p>
+            </template>
+            <template v-else-if="editingInitialStatus === QUESTION_STATUS.REVISION">
+              <strong>Paket ini diminta revisi oleh superadmin</strong>
+              <p v-if="editingReviewNote">Catatan: "{{ editingReviewNote }}"</p>
+              <p>Setelah perubahan disimpan, status otomatis kembali ke <em>Menunggu Cek</em>.</p>
+            </template>
+            <template v-else-if="editingInitialStatus === QUESTION_STATUS.ACTIVE">
+              <strong>Paket saat ini Aktif</strong>
+              <p>Jika Anda menyimpan perubahan, status paket akan kembali ke <em>Menunggu Cek</em> untuk diverifikasi ulang.</p>
+            </template>
+            <template v-else>
+              <strong>Status saat ini: Menunggu Cek Superadmin</strong>
+              <p>Anda masih dapat mengedit paket ini selagi menunggu pengecekan.</p>
+            </template>
+          </div>
         </form>
 
         <div class="modal-foot">
           <button type="button" class="secondary-btn" :disabled="saving" @click="closeModal">Batal</button>
           <button type="submit" form="package-modal-form" class="primary-btn" :disabled="saving">
-            {{ saving ? 'Menyimpan...' : editingId ? 'Simpan Perubahan' : 'Simpan Paket' }}
+            {{
+              saving
+                ? 'Menyimpan...'
+                : editingId
+                  ? isSuperAdmin
+                    ? 'Simpan Perubahan'
+                    : 'Simpan & Ajukan Cek'
+                  : 'Simpan Paket'
+            }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal Verifikasi Status Paket (Superadmin Only) -->
+    <div v-if="reviewModalOpen && isSuperAdmin" class="modal-backdrop" @click.self="closeReviewModal">
+      <div
+        class="modal-card review-modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Ubah status verifikasi paket"
+      >
+        <div class="modal-head">
+          <div>
+            <h3>
+              {{
+                reviewTargetPackage
+                  ? 'Verifikasi Status Paket'
+                  : `Ubah Status (${reviewTargetIds.length} Paket)`
+              }}
+            </h3>
+            <p class="modal-sub">
+              {{
+                reviewTargetPackage
+                  ? `${reviewTargetPackage.title} · ${reviewTargetPackage.total_questions} soal`
+                  : 'Terapkan status yang sama ke seluruh paket terpilih'
+              }}
+            </p>
+          </div>
+          <button
+            type="button"
+            class="icon-close"
+            aria-label="Tutup modal verifikasi"
+            :disabled="reviewSaving"
+            @click="closeReviewModal"
+          >
+            <X :size="18" :stroke-width="2" aria-hidden="true" />
+          </button>
+        </div>
+
+        <form id="review-package-status-form" class="modal-body" @submit.prevent="submitReviewStatus">
+          <p v-if="reviewTargetPackage && reviewTargetPackage.description" class="review-prompt-preview">
+            {{ reviewTargetPackage.description }}
+          </p>
+
+          <div class="status-choice-grid" role="radiogroup" aria-label="Pilih status verifikasi">
+            <button
+              type="button"
+              class="status-choice"
+              :class="{ active: reviewStatus === QUESTION_STATUS.PENDING, 'tone-pending': true }"
+              role="radio"
+              :aria-checked="reviewStatus === QUESTION_STATUS.PENDING"
+              @click="reviewStatus = QUESTION_STATUS.PENDING"
+            >
+              <strong>Menunggu Cek</strong>
+              <small>Tahan untuk dicek ulang</small>
+            </button>
+            <button
+              type="button"
+              class="status-choice"
+              :class="{ active: reviewStatus === QUESTION_STATUS.ACTIVE, 'tone-active': true }"
+              role="radio"
+              :aria-checked="reviewStatus === QUESTION_STATUS.ACTIVE"
+              @click="reviewStatus = QUESTION_STATUS.ACTIVE"
+            >
+              <strong>Aktif</strong>
+              <small>Setujui & siap dipakai</small>
+            </button>
+            <button
+              type="button"
+              class="status-choice"
+              :class="{ active: reviewStatus === QUESTION_STATUS.REVISION, 'tone-revision': true }"
+              role="radio"
+              :aria-checked="reviewStatus === QUESTION_STATUS.REVISION"
+              @click="reviewStatus = QUESTION_STATUS.REVISION"
+            >
+              <strong>Perlu Revisi</strong>
+              <small>Tolak & minta edit kembali</small>
+            </button>
+          </div>
+
+          <label v-if="reviewStatus === QUESTION_STATUS.REVISION" class="field">
+            <span class="field-label">Catatan Revisi untuk Pembuat Paket (Opsional)</span>
+            <textarea
+              v-model="reviewNote"
+              rows="3"
+              maxlength="500"
+              placeholder="Tuliskan bagian yang perlu diperbaiki, misalnya komposisi soal atau deskripsi paket..."
+            ></textarea>
+          </label>
+        </form>
+
+        <div class="modal-foot">
+          <button type="button" class="secondary-btn" :disabled="reviewSaving" @click="closeReviewModal">
+            Batal
+          </button>
+          <button
+            type="submit"
+            form="review-package-status-form"
+            class="primary-btn"
+            :disabled="reviewSaving"
+          >
+            {{ reviewSaving ? 'Menyimpan...' : 'Simpan Status' }}
           </button>
         </div>
       </div>
@@ -1605,6 +1942,11 @@ onBeforeUnmount(() => {
   border-color: color-mix(in srgb, var(--status-correct) 40%, var(--border));
 }
 
+.bulk-btn.warn {
+  color: var(--status-flagged);
+  border-color: color-mix(in srgb, var(--status-flagged) 42%, var(--border));
+}
+
 .bulk-btn.danger {
   color: var(--status-danger);
   border-color: color-mix(in srgb, var(--status-danger) 40%, var(--border));
@@ -1680,8 +2022,12 @@ tbody tr:hover {
   vertical-align: middle;
 }
 
-.row-inactive td {
-  opacity: 0.72;
+.row-pending td {
+  opacity: 0.88;
+}
+
+.row-revision td {
+  background: color-mix(in srgb, var(--status-danger) 3%, transparent);
 }
 
 .row-selected td {
@@ -1695,17 +2041,43 @@ tbody tr:hover {
   min-width: 180px;
 }
 
-.pkg-title-cell strong {
+.pkg-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pkg-title-row strong {
   font-weight: 600;
 }
 
-.pkg-title-cell span {
+.tryout-active-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  font-size: 0.7rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.pkg-title-cell span:not(.tryout-active-badge) {
   font-size: 0.75rem;
   color: var(--text-muted);
   max-width: 320px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.pkg-title-cell span.revision-inline-note {
+  margin-top: 2px;
+  font-size: 0.72rem;
+  color: var(--status-danger);
 }
 
 .comp-pills {
@@ -1780,6 +2152,7 @@ tbody tr:hover {
   padding: 0 9px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border);
+  background: var(--surface);
   font: inherit;
   font-size: 0.72rem;
   font-weight: 600;
@@ -1787,6 +2160,12 @@ tbody tr:hover {
   align-items: center;
   gap: 6px;
   cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.status-toggle:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .status-toggle.is-active {
@@ -1795,9 +2174,20 @@ tbody tr:hover {
   color: var(--status-correct);
 }
 
-.status-toggle.is-inactive {
-  background: var(--surface-muted);
-  color: var(--text-muted);
+.status-toggle.is-pending {
+  border-color: color-mix(in srgb, var(--status-flagged) 38%, var(--border));
+  background: color-mix(in srgb, var(--status-flagged) 10%, transparent);
+  color: var(--status-flagged);
+}
+
+.status-toggle.is-revision {
+  border-color: color-mix(in srgb, var(--status-danger) 38%, var(--border));
+  background: color-mix(in srgb, var(--status-danger) 10%, transparent);
+  color: var(--status-danger);
+}
+
+.status-toggle.is-readonly {
+  cursor: default;
 }
 
 .status-dot {
@@ -2138,42 +2528,145 @@ tbody tr:hover {
   color: var(--text);
 }
 
-.active-switch-row {
+/* 3-State Review Status Controls inside Modal */
+.status-editor-block {
   display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.status-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.status-choice {
+  display: flex;
+  flex-direction: column;
   align-items: flex-start;
-  gap: 10px;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
+}
+
+.status-choice strong {
+  font-size: 0.81rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.status-choice small {
+  font-size: 0.71rem;
+  color: var(--text-muted);
+}
+
+.status-choice.active.tone-pending {
+  border-color: var(--status-flagged);
+  background: color-mix(in srgb, var(--status-flagged) 10%, transparent);
+}
+
+.status-choice.active.tone-pending strong {
+  color: var(--status-flagged);
+}
+
+.status-choice.active.tone-active {
+  border-color: var(--status-correct);
+  background: color-mix(in srgb, var(--status-correct) 10%, transparent);
+}
+
+.status-choice.active.tone-active strong {
+  color: var(--status-correct);
+}
+
+.status-choice.active.tone-revision {
+  border-color: var(--status-danger);
+  background: color-mix(in srgb, var(--status-danger) 10%, transparent);
+}
+
+.status-choice.active.tone-revision strong {
+  color: var(--status-danger);
+}
+
+.review-info-banner {
+  padding: 11px 13px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.review-info-banner strong {
+  font-size: 0.82rem;
+  color: var(--text);
+}
+
+.review-info-banner p {
+  margin: 0;
+  font-size: 0.76rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.review-info-banner.is-pending {
+  border-color: color-mix(in srgb, var(--status-flagged) 38%, var(--border));
+  background: color-mix(in srgb, var(--status-flagged) 8%, transparent);
+}
+
+.review-info-banner.is-pending strong {
+  color: var(--status-flagged);
+}
+
+.review-info-banner.is-revision {
+  border-color: color-mix(in srgb, var(--status-danger) 40%, var(--border));
+  background: color-mix(in srgb, var(--status-danger) 8%, transparent);
+}
+
+.review-info-banner.is-revision strong {
+  color: var(--status-danger);
+}
+
+.review-info-banner.is-active {
+  border-color: color-mix(in srgb, var(--status-correct) 38%, var(--border));
+  background: color-mix(in srgb, var(--status-correct) 8%, transparent);
+}
+
+.review-info-banner.is-active strong {
+  color: var(--status-correct);
+}
+
+.review-modal-card {
+  width: min(520px, 100%);
+}
+
+.review-prompt-preview {
+  margin: 0;
   padding: 10px 12px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--surface-subtle);
-  cursor: pointer;
-}
-
-.active-checkbox {
-  margin-top: 2px;
-  width: 16px;
-  height: 16px;
-  accent-color: var(--accent);
-}
-
-.active-switch-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.active-switch-copy strong {
   font-size: 0.82rem;
-}
-
-.active-switch-copy small {
-  font-size: 0.73rem;
-  color: var(--text-muted);
+  line-height: 1.5;
+  color: var(--text);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 @media (max-width: 720px) {
   .quota-grid,
-  .field-row {
+  .field-row,
+  .status-choice-grid {
     grid-template-columns: 1fr;
   }
 

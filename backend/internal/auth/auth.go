@@ -15,14 +15,12 @@ const SessionCookieName = "tes_casn_session"
 
 const (
 	RoleSuperAdmin = "superadmin"
-	RoleAdmin      = "admin"
 	RoleUser       = "user"
 )
 
 const (
 	RoleIDSuperAdmin uint8 = 1
-	RoleIDAdmin      uint8 = 2
-	RoleIDUser       uint8 = 3
+	RoleIDUser       uint8 = 2
 )
 
 type contextKey string
@@ -34,8 +32,6 @@ func RoleIDByCode(role string) (uint8, bool) {
 	switch role {
 	case RoleSuperAdmin:
 		return RoleIDSuperAdmin, true
-	case RoleAdmin:
-		return RoleIDAdmin, true
 	case RoleUser:
 		return RoleIDUser, true
 	default:
@@ -49,9 +45,9 @@ func IsValidRole(role string) bool {
 	return ok
 }
 
-// IsAdminRole checks whether a role has access to admin/management mode.
-func IsAdminRole(role string) bool {
-	return role == RoleSuperAdmin || role == RoleAdmin
+// IsSuperAdminRole checks whether a role has full management access.
+func IsSuperAdminRole(role string) bool {
+	return role == RoleSuperAdmin
 }
 
 // User represents a safe, public-facing authenticated user object (no password hash).

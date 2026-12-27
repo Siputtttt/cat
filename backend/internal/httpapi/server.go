@@ -20,6 +20,7 @@ import (
 type Store interface {
 	Ping(ctx context.Context) error
 	GetSKDConfig(ctx context.Context, code string) (store.SKDConfig, error)
+	UpdateSKDConfig(ctx context.Context, code string, input store.SKDConfigUpdate) (store.SKDConfig, error)
 	CreateUser(ctx context.Context, name, email, passwordHash string) (auth.User, error)
 	GetUserByEmail(ctx context.Context, email string) (store.UserRow, error)
 	CreateAuthSession(ctx context.Context, tokenHash, userID string, expiresAt time.Time) error
@@ -30,7 +31,7 @@ type Store interface {
 	GetSessionDetail(ctx context.Context, sessionID, userID string) (store.SessionDetail, error)
 	SaveAnswer(ctx context.Context, sessionID, userID, questionID string, selectedKey *string, isFlagged bool) error
 	SubmitSession(ctx context.Context, sessionID, userID string) (store.SessionSummary, error)
-	GetLeaderboard(ctx context.Context, mode string, limit int, currentUserID string) (store.LeaderboardResponse, error)
+	GetLeaderboard(ctx context.Context, mode, packageFilter string, limit int, currentUserID string) (store.LeaderboardResponse, error)
 	GetAdminOverview(ctx context.Context, rangeKey string) (store.AdminOverview, error)
 	ListAdminUsers(ctx context.Context) ([]store.AdminUserEntry, error)
 	CreateAdminUser(ctx context.Context, params store.AdminCreateUserParams) (store.AdminUserEntry, error)
@@ -44,20 +45,30 @@ type Store interface {
 	BulkSetAdminQuestionsStatus(ctx context.Context, ids []string, status int, reviewNote *string, actorUserID string, isSuperAdmin bool) (int, error)
 	BulkSoftDeleteAdminQuestions(ctx context.Context, ids []string, actorUserID string, isSuperAdmin bool) (int, error)
 	ListQuestionPackages(ctx context.Context, filter store.QuestionPackageFilter, actorUserID string, isSuperAdmin bool) (store.QuestionPackagesResponse, error)
+	ListApprovedPackages(ctx context.Context) ([]store.PublicQuestionPackageEntry, error)
 	ListPackagePoolQuestions(ctx context.Context, actorUserID string, isSuperAdmin bool) (store.PackagePoolResponse, error)
 	CreateQuestionPackage(ctx context.Context, input store.QuestionPackageInput, actorUserID string, isSuperAdmin bool) (store.QuestionPackageEntry, error)
 	UpdateQuestionPackage(ctx context.Context, id string, input store.QuestionPackageInput, actorUserID string, isSuperAdmin bool) (store.QuestionPackageEntry, error)
-	SetQuestionPackageActive(ctx context.Context, id string, isActive bool, actorUserID string, isSuperAdmin bool) (store.QuestionPackageEntry, error)
-	BulkSetQuestionPackagesActive(ctx context.Context, ids []string, isActive bool, actorUserID string, isSuperAdmin bool) (int, error)
+	SetQuestionPackageStatus(ctx context.Context, id string, status int, reviewNote *string, actorUserID string, isSuperAdmin bool) (store.QuestionPackageEntry, error)
+	BulkSetQuestionPackagesStatus(ctx context.Context, ids []string, status int, reviewNote *string, actorUserID string, isSuperAdmin bool) (int, error)
 	BulkSoftDeleteQuestionPackages(ctx context.Context, ids []string, actorUserID string, isSuperAdmin bool) (int, error)
 }
+
+const (
+	globalRateLimitPerMinute = 120
+	authRateLimitPerMinute   = 20
+	submitRateLimitPerMinute = 30
+	uploadRateLimitPerMinute = 20
+)
 
 type apiServer struct {
 	cfg           config.Config
 	logger        *slog.Logger
 	store         Store
+	globalLimiter *ipRateLimiter
 	authLimiter   *ipRateLimiter
 	submitLimiter *ipRateLimiter
+	uploadLimiter *ipRateLimiter
 }
 
 // NewHandler wires routes and middleware into a single http.Handler.
@@ -71,8 +82,10 @@ func NewHandlerWithRecorder(cfg config.Config, logger *slog.Logger, st Store, re
 		cfg:           cfg,
 		logger:        logger,
 		store:         st,
-		authLimiter:   newIPRateLimiter(20, time.Minute),
-		submitLimiter: newIPRateLimiter(30, time.Minute),
+		globalLimiter: newIPRateLimiter(globalRateLimitPerMinute, time.Minute),
+		authLimiter:   newIPRateLimiter(authRateLimitPerMinute, time.Minute),
+		submitLimiter: newIPRateLimiter(submitRateLimitPerMinute, time.Minute),
+		uploadLimiter: newIPRateLimiter(uploadRateLimitPerMinute, time.Minute),
 	}
 
 	mux := http.NewServeMux()
@@ -84,6 +97,7 @@ func NewHandlerWithRecorder(cfg config.Config, logger *slog.Logger, st Store, re
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/auth/me", s.requireAuth(s.handleMe))
 
+	mux.HandleFunc("GET /api/packages", s.requireAuth(s.handleListApprovedPackages))
 	mux.HandleFunc("POST /api/sessions", s.requireAuth(s.handleCreateSession))
 	mux.HandleFunc("GET /api/sessions", s.requireAuth(s.handleListSessions))
 	mux.HandleFunc("GET /api/sessions/{id}", s.requireAuth(s.handleGetSession))
@@ -94,11 +108,16 @@ func NewHandlerWithRecorder(cfg config.Config, logger *slog.Logger, st Store, re
 	mux.HandleFunc("GET /uploads/questions/{filename}", s.handleServeQuestionImage)
 
 	adminMux := http.NewServeMux()
+	// Superadmin-only platform management routes.
 	adminMux.Handle("GET /overview", s.requireSuperAdminHandler(http.HandlerFunc(s.handleAdminOverview)))
 	adminMux.Handle("GET /users", s.requireSuperAdminHandler(http.HandlerFunc(s.handleAdminListUsers)))
 	adminMux.Handle("POST /users", s.requireSuperAdminHandler(http.HandlerFunc(s.handleAdminCreateUser)))
 	adminMux.Handle("PATCH /users/{id}", s.requireSuperAdminHandler(http.HandlerFunc(s.handleAdminUpdateUser)))
 	adminMux.Handle("DELETE /users/{id}", s.requireSuperAdminHandler(http.HandlerFunc(s.handleAdminDeleteUser)))
+	adminMux.Handle("GET /skd-config", s.requireSuperAdminHandler(http.HandlerFunc(s.handleAdminGetSKDConfig)))
+	adminMux.Handle("PUT /skd-config", s.requireSuperAdminHandler(http.HandlerFunc(s.handleAdminUpdateSKDConfig)))
+	// Authenticated routes: handlers and store strictly scope regular users to their own
+	// records and force submissions to Pending Review (0) until superadmin approves.
 	adminMux.HandleFunc("GET /questions", s.handleAdminListQuestions)
 	adminMux.HandleFunc("POST /questions/upload-image", s.handleAdminUploadQuestionImage)
 	adminMux.HandleFunc("POST /questions", s.handleAdminCreateQuestion)
@@ -114,13 +133,14 @@ func NewHandlerWithRecorder(cfg config.Config, logger *slog.Logger, st Store, re
 	adminMux.HandleFunc("PATCH /packages/{id}/status", s.handleAdminSetPackageStatus)
 	adminMux.HandleFunc("POST /packages/bulk-status", s.handleAdminBulkSetPackageStatus)
 	adminMux.HandleFunc("POST /packages/bulk-delete", s.handleAdminBulkDeletePackages)
-	adminHandler := s.requireAdminHandler(http.StripPrefix("/api/admin", adminMux))
-	mux.Handle("/api/admin", s.requireAdminHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	adminHandler := s.requireAuthHandler(http.StripPrefix("/api/admin", adminMux))
+	mux.Handle("/api/admin", s.requireSuperAdminHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, ErrCodeNotFound, "Endpoint admin tidak ditemukan.")
 	})))
 	mux.Handle("/api/admin/", adminHandler)
 
 	var handler http.Handler = mux
+	handler = withRateLimit(s.globalLimiter, handler)
 	handler = withCORS(cfg.AllowedOrigins, handler)
 	handler = withSecurityHeaders(handler)
 	handler = withTrafficCapture(recorder, handler)
@@ -191,13 +211,8 @@ func (s *apiServer) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func (s *apiServer) requireAdminHandler(next http.Handler) http.Handler {
+func (s *apiServer) requireAuthHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
-		u, ok := auth.UserFromContext(r.Context())
-		if !ok || !auth.IsAdminRole(u.Role) {
-			writeError(w, http.StatusForbidden, ErrCodeForbidden, "Akses khusus admin atau superadmin.")
-			return
-		}
 		next.ServeHTTP(w, r)
 	}))
 }
@@ -205,7 +220,7 @@ func (s *apiServer) requireAdminHandler(next http.Handler) http.Handler {
 func (s *apiServer) requireSuperAdminHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
 		u, ok := auth.UserFromContext(r.Context())
-		if !ok || u.Role != auth.RoleSuperAdmin {
+		if !ok || !auth.IsSuperAdminRole(u.Role) {
 			writeError(w, http.StatusForbidden, ErrCodeForbidden, "Akses khusus superadmin.")
 			return
 		}
@@ -214,9 +229,8 @@ func (s *apiServer) requireSuperAdminHandler(next http.Handler) http.Handler {
 }
 
 func (s *apiServer) handleRegister(w http.ResponseWriter, r *http.Request) {
-	if !s.authLimiter.allow("auth:" + clientIP(r)) {
-		markTrafficRateLimited(r)
-		writeError(w, http.StatusTooManyRequests, ErrCodeTooManyRequests, "Terlalu banyak percobaan. Coba lagi sebentar.")
+	if ok, retryAfter := s.authLimiter.allow("register:" + clientIP(r)); !ok {
+		rejectRateLimited(w, r, retryAfter, "Terlalu banyak percobaan. Coba lagi sebentar.")
 		return
 	}
 
@@ -273,9 +287,8 @@ func (s *apiServer) handleRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *apiServer) handleLogin(w http.ResponseWriter, r *http.Request) {
-	if !s.authLimiter.allow("auth:" + clientIP(r)) {
-		markTrafficRateLimited(r)
-		writeError(w, http.StatusTooManyRequests, ErrCodeTooManyRequests, "Terlalu banyak percobaan. Coba lagi sebentar.")
+	if ok, retryAfter := s.authLimiter.allow("login:" + clientIP(r)); !ok {
+		rejectRateLimited(w, r, retryAfter, "Terlalu banyak percobaan. Coba lagi sebentar.")
 		return
 	}
 
@@ -350,6 +363,7 @@ func (s *apiServer) handleCreateSession(w http.ResponseWriter, r *http.Request) 
 
 	var req struct {
 		Mode            string `json:"mode"`
+		PackageID       string `json:"package_id"`
 		Category        string `json:"category"`
 		QuestionCount   int    `json:"question_count"`
 		DurationMinutes int    `json:"duration_minutes"`
@@ -364,15 +378,30 @@ func (s *apiServer) handleCreateSession(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	packageID := strings.TrimSpace(req.PackageID)
+	if len(packageID) > 36 {
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "ID paket tidak valid.")
+		return
+	}
+	if req.Mode == domain.ModePractice && packageID != "" {
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Mode latihan per subtes tidak menggunakan paket soal.")
+		return
+	}
+
 	summary, err := s.store.CreateExamSession(r.Context(), store.CreateSessionParams{
 		UserID:          user.ID,
 		Mode:            req.Mode,
+		PackageID:       packageID,
 		CategoryFilter:  strings.ToUpper(strings.TrimSpace(req.Category)),
 		QuestionCount:   req.QuestionCount,
 		DurationMinutes: req.DurationMinutes,
 	})
 	if errors.Is(err, store.ErrInvalidInput) {
 		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Parameter sesi tidak valid.")
+		return
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, ErrCodeNotFound, "Paket bank soal tidak ditemukan atau belum disetujui.")
 		return
 	}
 	if errors.Is(err, store.ErrNoQuestions) {
@@ -458,9 +487,8 @@ func (s *apiServer) handleSaveAnswer(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *apiServer) handleSubmitSession(w http.ResponseWriter, r *http.Request) {
-	if !s.submitLimiter.allow("submit:" + clientIP(r)) {
-		markTrafficRateLimited(r)
-		writeError(w, http.StatusTooManyRequests, ErrCodeTooManyRequests, "Terlalu banyak permintaan submit. Coba lagi sebentar.")
+	if ok, retryAfter := s.submitLimiter.allow("submit:" + clientIP(r)); !ok {
+		rejectRateLimited(w, r, retryAfter, "Terlalu banyak permintaan submit. Coba lagi sebentar.")
 		return
 	}
 
@@ -482,6 +510,11 @@ func (s *apiServer) handleLeaderboard(w http.ResponseWriter, r *http.Request) {
 	if mode == "" {
 		mode = domain.ModeTryoutSKD
 	}
+	packageID := strings.TrimSpace(r.URL.Query().Get("package_id"))
+	if len(packageID) > 36 {
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Parameter package_id tidak valid.")
+		return
+	}
 	limit := parseLimitParam(r.URL.Query().Get("limit"), 20, 100)
 
 	var currentUserID string
@@ -489,7 +522,7 @@ func (s *apiServer) handleLeaderboard(w http.ResponseWriter, r *http.Request) {
 		currentUserID = u.ID
 	}
 
-	data, err := s.store.GetLeaderboard(r.Context(), mode, limit, currentUserID)
+	data, err := s.store.GetLeaderboard(r.Context(), mode, packageID, limit, currentUserID)
 	if err != nil {
 		s.logger.Error("get leaderboard failed", "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternal, "Gagal memuat papan peringkat.")
@@ -543,7 +576,7 @@ func (s *apiServer) handleAdminCreateUser(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if !auth.IsValidRole(role) {
-		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Role tidak valid. Pilih superadmin, admin, atau user.")
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Role tidak valid. Pilih superadmin atau user.")
 		return
 	}
 	if len(req.Password) < 8 || len(req.Password) > 72 {
@@ -607,7 +640,7 @@ func (s *apiServer) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if !auth.IsValidRole(role) {
-		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Role tidak valid. Pilih superadmin, admin, atau user.")
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Role tidak valid. Pilih superadmin atau user.")
 		return
 	}
 	if actor.ID == targetID && role != actor.Role {

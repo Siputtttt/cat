@@ -1,13 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { FilePenLine, GraduationCap, Pencil, RefreshCw, Search, ShieldCheck, Trash2, UserPlus, Users, X } from '@lucide/vue'
+import { GraduationCap, Pencil, RefreshCw, Search, ShieldCheck, Trash2, UserPlus, Users, X } from '@lucide/vue'
 import { api, ApiError, type AdminUser, type UserRole } from '../../../lib/api'
 import { currentUser } from '../../../lib/auth'
 import { alertError, confirmAction, toastSuccess } from '../../../lib/alert'
 
 const ROLE_OPTIONS: { value: UserRole; label: string }[] = [
   { value: 'superadmin', label: 'Super Admin' },
-  { value: 'admin', label: 'Admin' },
   { value: 'user', label: 'User' },
 ]
 
@@ -70,7 +69,6 @@ const stats = computed(() => {
   return {
     total: list.length,
     superadmin: list.filter((u) => u.role === 'superadmin').length,
-    admin: list.filter((u) => u.role === 'admin').length,
     user: list.filter((u) => u.role === 'user').length,
   }
 })
@@ -99,9 +97,7 @@ function initials(name: string): string {
 }
 
 function roleLabel(role: UserRole): string {
-  if (role === 'superadmin') return 'Super Admin'
-  if (role === 'admin') return 'Admin'
-  return 'User'
+  return role === 'superadmin' ? 'Super Admin' : 'User'
 }
 
 function formatDate(iso: string): string {
@@ -249,7 +245,7 @@ onMounted(() => fetchUsers(false))
     <div class="page-header">
       <div class="header-copy">
         <h2>Kelola Pengguna</h2>
-        <p>Daftar langsung dari database MySQL untuk mengatur akun superadmin, admin, dan user peserta.</p>
+        <p>Daftar langsung dari database MySQL untuk mengatur akun superadmin dan user peserta.</p>
       </div>
 
       <div class="header-actions">
@@ -294,15 +290,7 @@ onMounted(() => fetchUsers(false))
             <span class="kpi-icon"><ShieldCheck :size="15" :stroke-width="2" aria-hidden="true" /></span>
           </div>
           <strong class="kpi-value tabular-nums">{{ stats.superadmin }}</strong>
-          <span class="kpi-hint">Akses monitoring penuh</span>
-        </article>
-        <article class="kpi-card">
-          <div class="kpi-top">
-            <span class="kpi-label">Admin Soal</span>
-            <span class="kpi-icon"><FilePenLine :size="15" :stroke-width="2" aria-hidden="true" /></span>
-          </div>
-          <strong class="kpi-value tabular-nums">{{ stats.admin }}</strong>
-          <span class="kpi-hint">Pengelola soal &amp; bank soal</span>
+          <span class="kpi-hint">Akses monitoring &amp; manajemen penuh</span>
         </article>
         <article class="kpi-card">
           <div class="kpi-top">
@@ -589,7 +577,7 @@ onMounted(() => fetchUsers(false))
 
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 

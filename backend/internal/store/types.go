@@ -16,6 +16,7 @@ var (
 	ErrNotActive    = errors.New("session is not active")
 	ErrNoQuestions  = errors.New("no questions available")
 	ErrInvalidInput = errors.New("invalid input")
+	ErrPackageInUse = errors.New("package is active for tryout")
 )
 
 // SubtestConfig defines configurable question counts and passing grades per SKD subtest.
@@ -30,12 +31,28 @@ type SubtestConfig struct {
 
 // SKDConfig represents the active exam configuration stored in MySQL.
 type SKDConfig struct {
-	Code            string          `json:"code"`
-	Formation       string          `json:"formation"`
-	DurationMinutes int             `json:"duration_minutes"`
-	TotalQuestions  int             `json:"total_questions"`
-	TotalMaxScore   int             `json:"total_max_score"`
-	Subtests        []SubtestConfig `json:"subtests"`
+	Code               string          `json:"code"`
+	Formation          string          `json:"formation"`
+	DurationMinutes    int             `json:"duration_minutes"`
+	TotalQuestions     int             `json:"total_questions"`
+	TotalMaxScore      int             `json:"total_max_score"`
+	Subtests           []SubtestConfig `json:"subtests"`
+	ActivePackageID    *string         `json:"active_package_id"`
+	ActivePackageTitle *string         `json:"active_package_title"`
+	UpdatedAt          *time.Time      `json:"updated_at,omitempty"`
+}
+
+// SKDConfigUpdate contains validated fields allowed when updating an SKD configuration.
+type SKDConfigUpdate struct {
+	Formation       string  `json:"formation"`
+	DurationMinutes int     `json:"duration_minutes"`
+	TWKCount        int     `json:"twk_count"`
+	TWKPG           int     `json:"twk_pg"`
+	TIUCount        int     `json:"tiu_count"`
+	TIUPG           int     `json:"tiu_pg"`
+	TKPCount        int     `json:"tkp_count"`
+	TKPPG           int     `json:"tkp_pg"`
+	ActivePackageID *string `json:"active_package_id"`
 }
 
 // UserRow stores database user record including password hash (internal only).
@@ -82,7 +99,6 @@ type AdminUpdateUserParams struct {
 type AdminOverview struct {
 	TotalUsers       int                 `json:"total_users"`
 	SuperAdminCount  int                 `json:"superadmin_count"`
-	AdminCount       int                 `json:"admin_count"`
 	RegularUserCount int                 `json:"regular_user_count"`
 	TotalQuestions   int                 `json:"total_questions"`
 	ActiveSessions   int                 `json:"active_sessions"`
@@ -177,6 +193,7 @@ type TrafficAlertEntry struct {
 type CreateSessionParams struct {
 	UserID          string
 	Mode            string
+	PackageID       string
 	CategoryFilter  string
 	QuestionCount   int
 	DurationMinutes int
@@ -185,6 +202,7 @@ type CreateSessionParams struct {
 // SessionSummary represents a lightweight session entry for lists and headers.
 type SessionSummary struct {
 	ID              string               `json:"id"`
+	PackageID       *string              `json:"package_id"`
 	Mode            string               `json:"mode"`
 	CategoryFilter  *string              `json:"category_filter"`
 	Title           string               `json:"title"`
@@ -250,11 +268,21 @@ type LeaderboardEntry struct {
 	IsMe            bool      `json:"is_me"`
 }
 
+// LeaderboardPackageOption describes a package available for filtering Tryout SKD rankings.
+type LeaderboardPackageOption struct {
+	ID             string `json:"id"`
+	Title          string `json:"title"`
+	ParticipantCnt int    `json:"participant_count"`
+	IsActiveTryout bool   `json:"is_active_tryout"`
+}
+
 // LeaderboardResponse wraps ranked entries plus optional current-user best result.
 type LeaderboardResponse struct {
-	Mode    string             `json:"mode"`
-	Entries []LeaderboardEntry `json:"entries"`
-	MyBest  *LeaderboardEntry  `json:"my_best"`
+	Mode      string                     `json:"mode"`
+	PackageID *string                    `json:"package_id"`
+	Entries   []LeaderboardEntry         `json:"entries"`
+	MyBest    *LeaderboardEntry          `json:"my_best"`
+	Packages  []LeaderboardPackageOption `json:"packages"`
 }
 
 // AdminQuestionOption represents a single option with its score for admin management.
@@ -341,7 +369,9 @@ type QuestionPackageEntry struct {
 	TIUCount        int       `json:"tiu_count"`
 	TKPCount        int       `json:"tkp_count"`
 	TotalQuestions  int       `json:"total_questions"`
-	IsActive        bool      `json:"is_active"`
+	IsActive        int       `json:"is_active"`
+	IsActiveTryout  bool      `json:"is_active_tryout"`
+	ReviewNote      *string   `json:"review_note"`
 	CreatedAt       time.Time `json:"created_at"`
 }
 
@@ -351,13 +381,14 @@ type QuestionPackageInput struct {
 	Description     string
 	DurationMinutes int
 	QuestionIDs     []string
-	IsActive        *bool
+	IsActive        *int
+	ReviewNote      *string
 }
 
 // QuestionPackageFilter controls filtering and pagination for listing packages.
 type QuestionPackageFilter struct {
 	UserID   string
-	IsActive *bool
+	IsActive *int
 	Search   string
 	Limit    int
 	Offset   int
@@ -372,6 +403,21 @@ type QuestionPackagesResponse struct {
 	DefaultDuration int                     `json:"default_duration"`
 	Availability    []QuestionCategoryQuota `json:"availability"`
 	Creators        []QuestionCreatorOption `json:"creators,omitempty"`
+}
+
+// PublicQuestionPackageEntry exposes safe metadata for approved question packages shown in practice screens.
+type PublicQuestionPackageEntry struct {
+	ID              string    `json:"id"`
+	Title           string    `json:"title"`
+	Description     string    `json:"description"`
+	DurationMinutes int       `json:"duration_minutes"`
+	TWKCount        int       `json:"twk_count"`
+	TIUCount        int       `json:"tiu_count"`
+	TKPCount        int       `json:"tkp_count"`
+	TotalQuestions  int       `json:"total_questions"`
+	CreatorName     string    `json:"creator_name"`
+	IsActiveTryout  bool      `json:"is_active_tryout"`
+	CreatedAt       time.Time `json:"created_at"`
 }
 
 // PackagePoolQuestion is a lightweight question item shown inside the package builder modal.

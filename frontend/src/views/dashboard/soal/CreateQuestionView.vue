@@ -225,23 +225,6 @@ const showUnassignedOption = computed(() => {
 
 const currentTopics = computed(() => TOPIC_SUGGESTIONS[formCategory.value])
 
-const suggestedId = computed(() => {
-  const prefix = formCategory.value.toLowerCase()
-  const topicSlug =
-    formTopic.value
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '')
-      .slice(0, 6) || 'umum'
-  const suffix = Date.now().toString(36).slice(-4)
-  return `${prefix}-${topicSlug}-${suffix}`
-})
-
-const effectiveId = computed(() => {
-  if (editingId.value) return editingId.value
-  return suggestedId.value
-})
-
 const isValidImageUrl = computed(() => {
   const raw = formImageUrl.value.trim()
   if (!raw) return true
@@ -290,9 +273,7 @@ function statusClass(status: QuestionStatus): string {
 }
 
 function roleLabel(role: string): string {
-  if (role === 'superadmin') return 'Super Admin'
-  if (role === 'admin') return 'Admin'
-  return 'User'
+  return role === 'superadmin' ? 'Super Admin' : 'User'
 }
 
 function creatorLabel(q: AdminQuestion): string {
@@ -604,12 +585,6 @@ async function submitForm() {
     return
   }
 
-  const cleanId = effectiveId.value
-  if (!/^[a-zA-Z0-9_-]{3,64}$/.test(cleanId)) {
-    alertError('ID Soal Tidak Valid', 'Format ID soal otomatis tidak valid. Periksa topik soal.')
-    return
-  }
-
   saving.value = true
   clearFieldErrors()
   const optionsPayload = formOptions.map((o) => ({
@@ -645,7 +620,7 @@ async function submitForm() {
       )
       await fetchQuestions(false)
     } else {
-      const res = await api.adminCreateQuestion({ id: cleanId, ...commonPayload })
+      const res = await api.adminCreateQuestion(commonPayload)
       toastSuccess(
         'Soal ditambahkan',
         res.question.is_active === QUESTION_STATUS.ACTIVE
@@ -882,7 +857,7 @@ onBeforeUnmount(() => {
         <p>
           {{
             isSuperAdmin
-              ? 'Menampilkan seluruh soal dari semua admin dan soal sistem.'
+              ? 'Menampilkan seluruh soal dari semua pembuat dan soal sistem.'
               : `Menampilkan soal yang dibuat oleh ${currentUser?.name || 'Anda'}.`
           }}
         </p>
@@ -1286,7 +1261,7 @@ onBeforeUnmount(() => {
           <div>
             <h3>{{ editingId ? 'Edit Soal' : 'Tambah Soal Baru' }}</h3>
             <p class="modal-sub">
-              {{ editingId ? `Mengubah soal ${editingId}` : `ID otomatis: ${effectiveId}` }}
+              {{ editingId ? `Mengubah soal ${editingId}` : 'ID soal dibuat otomatis oleh server.' }}
             </p>
           </div>
           <button

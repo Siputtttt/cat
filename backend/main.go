@@ -43,10 +43,6 @@ func main() {
 		logger.Error("failed applying traffic logs migration", "error", err)
 		os.Exit(1)
 	}
-	if err := db.ApplySQLFile(ctx, conn, "migrations/004_roles_table.sql"); err != nil {
-		logger.Error("failed applying roles table migration", "error", err)
-		os.Exit(1)
-	}
 	if err := db.EnsureRolesSchema(ctx, conn); err != nil {
 		logger.Error("failed ensuring roles schema", "error", err)
 		os.Exit(1)
@@ -69,6 +65,10 @@ func main() {
 	}
 	if err := db.EnsureQuestionPackagesSchema(ctx, conn); err != nil {
 		logger.Error("failed ensuring question_packages schema", "error", err)
+		os.Exit(1)
+	}
+	if err := db.EnsureActiveTryoutPackageSchema(ctx, conn); err != nil {
+		logger.Error("failed ensuring active tryout package schema", "error", err)
 		os.Exit(1)
 	}
 
@@ -160,7 +160,10 @@ func ensureBootstrapAdminIfConfigured(ctx context.Context, myStore *store.MySQLS
 		return
 	}
 	role := cfg.AdminRole
-	if !auth.IsAdminRole(role) {
+	if role != auth.RoleSuperAdmin {
+		if role != "" {
+			logger.Warn("ADMIN_ROLE only supports superadmin; defaulting to superadmin", "configured", role)
+		}
 		role = auth.RoleSuperAdmin
 	}
 	if err := myStore.EnsurePrivilegedUser(ctx, cfg.AdminName, cfg.AdminEmail, hash, role); err != nil {

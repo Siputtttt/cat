@@ -19,7 +19,7 @@ import {
   Users,
   X,
 } from '@lucide/vue'
-import { activeMode, currentUser, isAdmin, isSuperAdmin, setViewMode, signOut, type ViewMode } from '../lib/auth'
+import { activeMode, currentUser, isSuperAdmin, setViewMode, signOut, type ViewMode } from '../lib/auth'
 import { confirmAction, toastInfo } from '../lib/alert'
 
 const props = defineProps<{
@@ -53,7 +53,6 @@ interface NavItem {
   to: string
   label: string
   icon: Component
-  superAdminOnly?: boolean
 }
 
 interface NavGroup {
@@ -70,15 +69,22 @@ const USER_NAV_GROUPS: NavGroup[] = [
       { to: '/dashboard/leaderboard', label: 'Adu Skor', icon: Trophy },
     ],
   },
+  {
+    label: 'Kontribusi',
+    items: [
+      { to: '/dashboard/soal', label: 'Soal', icon: FilePlus2 },
+      { to: '/dashboard/bank-soal', label: 'Bank Soal', icon: BookOpen },
+    ],
+  },
 ]
 
 const ADMIN_NAV_GROUPS: NavGroup[] = [
   {
     label: 'Monitoring',
     items: [
-      { to: '/admin', label: 'Ringkasan', icon: LayoutDashboard, superAdminOnly: true },
-      { to: '/admin/monitoring', label: 'Aktivitas Pengguna', icon: Activity, superAdminOnly: true },
-      { to: '/admin/users', label: 'Kelola Pengguna', icon: Users, superAdminOnly: true },
+      { to: '/admin', label: 'Ringkasan', icon: LayoutDashboard },
+      { to: '/admin/monitoring', label: 'Aktivitas Pengguna', icon: Activity },
+      { to: '/admin/users', label: 'Kelola Pengguna', icon: Users },
     ],
   },
   {
@@ -91,24 +97,19 @@ const ADMIN_NAV_GROUPS: NavGroup[] = [
   {
     label: 'Konfigurasi',
     items: [
-      { to: '/admin/settings', label: 'Pengaturan SKD', icon: SlidersHorizontal, superAdminOnly: true },
+      { to: '/admin/settings', label: 'Pengaturan SKD', icon: SlidersHorizontal },
     ],
   },
 ]
 
 const navGroups = computed<NavGroup[]>(() => {
-  if (!isAdmin.value || activeMode.value !== 'admin') {
+  if (!isSuperAdmin.value || activeMode.value !== 'admin') {
     return USER_NAV_GROUPS
   }
   return ADMIN_NAV_GROUPS
-    .map((group) => ({
-      ...group,
-      items: group.items.filter((item) => !item.superAdminOnly || isSuperAdmin.value),
-    }))
-    .filter((group) => group.items.length > 0)
 })
 
-const isAdminView = computed(() => isAdmin.value && activeMode.value === 'admin')
+const isAdminView = computed(() => isSuperAdmin.value && activeMode.value === 'admin')
 
 const pageTitle = computed(() => {
   const title = route.meta.pageTitle
@@ -123,9 +124,7 @@ const userInitials = computed(() => {
 })
 
 const roleLabel = computed(() => {
-  if (currentUser.value?.role === 'superadmin') return 'Super Admin'
-  if (currentUser.value?.role === 'admin') return 'Admin'
-  return 'User'
+  return currentUser.value?.role === 'superadmin' ? 'Super Admin' : 'User'
 })
 
 function isActiveLink(target: string): boolean {
@@ -136,10 +135,8 @@ function isActiveLink(target: string): boolean {
 }
 
 function handleSwitchMode(next: ViewMode) {
-  if (!isAdmin.value) return
-  const target = next === 'admin'
-    ? (isSuperAdmin.value ? '/admin' : '/admin/questions')
-    : '/dashboard'
+  if (!isSuperAdmin.value) return
+  const target = next === 'admin' ? '/admin' : '/dashboard'
   if (activeMode.value === next && (next === 'admin' ? route.path.startsWith('/admin') : route.path.startsWith('/dashboard'))) {
     return
   }
@@ -203,7 +200,7 @@ watch(
       <nav class="sidebar-nav">
         <div v-if="isAdminView" class="panel-indicator sidebar-label">
           <span class="panel-dot" aria-hidden="true"></span>
-          <span>{{ isSuperAdmin ? 'Panel Super Admin' : 'Panel Admin' }}</span>
+          <span>Panel Super Admin</span>
         </div>
 
         <div
@@ -273,7 +270,7 @@ watch(
         </div>
 
         <div class="topbar-right">
-          <div v-if="isAdmin" class="topbar-mode-switch" role="group" aria-label="Beralih mode user atau admin">
+          <div v-if="isSuperAdmin" class="topbar-mode-switch" role="group" aria-label="Beralih mode user atau superadmin">
             <button
               type="button"
               class="topbar-mode-btn"
@@ -288,7 +285,7 @@ watch(
               :class="{ active: activeMode === 'admin' }"
               @click="handleSwitchMode('admin')"
             >
-              Admin
+              Super Admin
             </button>
           </div>
 

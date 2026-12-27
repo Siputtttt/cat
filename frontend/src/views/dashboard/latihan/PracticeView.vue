@@ -1,15 +1,25 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
-import { ArrowRight, Brain, HeartHandshake, Landmark, Play, Trophy } from '@lucide/vue'
-import { api, ApiError, type SessionSummary } from '../../../lib/api'
+import { ArrowRight, Brain, HeartHandshake, Landmark, Play, Trophy, User } from '@lucide/vue'
+import {
+  api,
+  ApiError,
+  type PublicQuestionPackage,
+  type SessionSummary,
+  type SKDConfig,
+} from '../../../lib/api'
 import { currentUser } from '../../../lib/auth'
 import { alertError } from '../../../lib/alert'
 
 const router = useRouter()
+const activeTab = ref<'latihan' | 'riwayat'>('latihan')
 const sessions = ref<SessionSummary[]>([])
+const approvedPackages = ref<PublicQuestionPackage[]>([])
+const skdConfig = ref<SKDConfig | null>(null)
 const loading = ref(true)
-const starting = ref(false)
+const startingKey = ref<string | null>(null)
+const starting = computed(() => startingKey.value !== null)
 const errorMsg = ref('')
 
 const SUBTESTS = [
@@ -18,22 +28,28 @@ const SUBTESTS = [
   { code: 'TKP' as const, label: 'Karakteristik Pribadi', icon: HeartHandshake },
 ]
 
-async function fetchSessions() {
+async function fetchPracticeData() {
   loading.value = true
   errorMsg.value = ''
   try {
-    const res = await api.listSessions()
+    const [res, cfg, pkgs] = await Promise.all([
+      api.listSessions(),
+      api.skdConfig(),
+      api.listApprovedPackages(),
+    ])
     sessions.value = res.sessions
+    skdConfig.value = cfg
+    approvedPackages.value = pkgs.packages
   } catch (err) {
-    errorMsg.value = err instanceof ApiError ? err.message : 'Gagal memuat riwayat sesi.'
-    alertError('Gagal Memuat Riwayat', errorMsg.value)
+    errorMsg.value = err instanceof ApiError ? err.message : 'Gagal memuat data latihan.'
+    alertError('Gagal Memuat Data', errorMsg.value)
   } finally {
     loading.value = false
   }
 }
 
 async function startTryout() {
-  starting.value = true
+  startingKey.value = 'tryout'
   errorMsg.value = ''
   try {
     const session = await api.createSession({ mode: 'tryout_skd' })
@@ -42,12 +58,26 @@ async function startTryout() {
     errorMsg.value = err instanceof ApiError ? err.message : 'Gagal memulai tryout.'
     alertError('Gagal Memulai Tryout', errorMsg.value)
   } finally {
-    starting.value = false
+    startingKey.value = null
+  }
+}
+
+async function startPackage(pkg: PublicQuestionPackage) {
+  startingKey.value = `pkg:${pkg.id}`
+  errorMsg.value = ''
+  try {
+    const session = await api.createSession({ mode: 'tryout_skd', package_id: pkg.id })
+    router.push(`/exam/${session.id}`)
+  } catch (err) {
+    errorMsg.value = err instanceof ApiError ? err.message : 'Gagal memulai paket bank soal.'
+    alertError('Gagal Memulai Paket', errorMsg.value)
+  } finally {
+    startingKey.value = null
   }
 }
 
 async function startPractice(category: 'TWK' | 'TIU' | 'TKP') {
-  starting.value = true
+  startingKey.value = `practice:${category}`
   errorMsg.value = ''
   try {
     const session = await api.createSession({
@@ -61,7 +91,7 @@ async function startPractice(category: 'TWK' | 'TIU' | 'TKP') {
     errorMsg.value = err instanceof ApiError ? err.message : 'Gagal memulai latihan.'
     alertError('Gagal Memulai Latihan', errorMsg.value)
   } finally {
-    starting.value = false
+    startingKey.value = null
   }
 }
 
@@ -76,7 +106,7 @@ function formatDate(iso: string): string {
   })
 }
 
-onMounted(fetchSessions)
+onMounted(fetchPracticeData)
 </script>
 
 <template>
@@ -94,21 +124,50 @@ onMounted(fetchSessions)
 
     <div v-if="errorMsg" class="alert" role="alert">{{ errorMsg }}</div>
 
-    <div class="start-grid">
+    <div class="tabs" role="tablist" aria-label="Menu latihan dan riwayat">
+      <button
+        type="button"
+        role="tab"
+        :aria-selected="activeTab === 'latihan'"
+        :class="{ active: activeTab === 'latihan' }"
+        @click="activeTab = 'latihan'"
+      >
+        Latihan & Tryout
+      </button>
+      <button
+        type="button"
+        role="tab"
+        :aria-selected="activeTab === 'riwayat'"
+        :class="{ active: activeTab === 'riwayat' }"
+        @click="activeTab = 'riwayat'"
+      >
+        <span>Riwayat Sesi</span>
+        <span v-if="!loading && sessions.length > 0" class="tab-count tabular-nums">
+          {{ sessions.length }}
+        </span>
+      </button>
+    </div>
+
+    <div v-if="activeTab === 'latihan'" class="tab-panel" role="tabpanel">
+      <div class="start-grid">
       <article class="card primary-card">
         <div class="card-top">
           <span class="tag">Rekomendasi · Masuk Papan Skor</span>
           <span class="meta-chip tabular-nums">SKD Lengkap</span>
         </div>
         <h3>Tryout SKD</h3>
-        <p>
+        <p v-if="skdConfig?.active_package_title">
+          Paket aktif saat ini: <strong>{{ skdConfig.active_package_title }}</strong>. Seluruh peserta
+          mengerjakan set soal yang sama dan skornya terpisah rapi di halaman Adu Skor.
+        </p>
+        <p v-else>
           Simulasi gabungan TWK, TIU, dan TKP dengan timer server serta penilaian passing grade
           otomatis. Skor terbaikmu tampil di halaman Adu Skor.
         </p>
         <div class="card-actions">
           <button type="button" class="btn-primary" :disabled="starting" @click="startTryout">
             <Play :size="15" :stroke-width="2.2" aria-hidden="true" />
-            <span>{{ starting ? 'Menyiapkan...' : 'Mulai Tryout SKD' }}</span>
+            <span>{{ startingKey === 'tryout' ? 'Menyiapkan...' : 'Mulai Tryout SKD' }}</span>
           </button>
         </div>
       </article>
@@ -142,7 +201,70 @@ onMounted(fetchSessions)
       </article>
     </div>
 
-    <section class="history">
+    <section class="bank-section">
+      <div class="section-head">
+        <div>
+          <div class="section-title-row">
+            <h3>Bank Soal Disetujui</h3>
+            <span v-if="!loading && approvedPackages.length > 0" class="count-pill tabular-nums">
+              {{ approvedPackages.length }} paket
+            </span>
+          </div>
+          <p class="section-desc">
+            Pilih paket bank soal yang sudah disetujui untuk latihan lebih banyak. Skor tiap paket
+            terpisah di halaman Adu Skor.
+          </p>
+        </div>
+      </div>
+
+      <div v-if="loading" class="empty">Memuat daftar bank soal...</div>
+      <div v-else-if="approvedPackages.length === 0" class="empty">
+        Belum ada paket bank soal yang disetujui saat ini.
+      </div>
+      <div v-else class="pkg-grid">
+        <article
+          v-for="pkg in approvedPackages"
+          :key="pkg.id"
+          class="pkg-card"
+          :class="{ 'is-active-to': pkg.is_active_tryout }"
+        >
+          <div class="card-top">
+            <span class="tag" :class="{ muted: !pkg.is_active_tryout }">
+              {{ pkg.is_active_tryout ? 'TO Aktif' : 'Bank Soal' }}
+            </span>
+            <span class="meta-chip tabular-nums">
+              {{ pkg.total_questions }} soal · {{ pkg.duration_minutes }} mnt
+            </span>
+          </div>
+
+          <h4 class="pkg-title">{{ pkg.title }}</h4>
+          <p v-if="pkg.description" class="pkg-desc">{{ pkg.description }}</p>
+
+          <p class="pkg-breakdown tabular-nums">
+            TWK {{ pkg.twk_count }} · TIU {{ pkg.tiu_count }} · TKP {{ pkg.tkp_count }}
+          </p>
+
+          <div class="pkg-footer">
+            <span class="pkg-creator" :title="`Dibuat oleh ${pkg.creator_name}`">
+              <User :size="13" :stroke-width="2" aria-hidden="true" />
+              <span class="pkg-creator-name">Oleh {{ pkg.creator_name }}</span>
+            </span>
+            <button
+              type="button"
+              class="btn-pkg"
+              :disabled="starting"
+              @click="startPackage(pkg)"
+            >
+              <Play :size="13" :stroke-width="2.2" aria-hidden="true" />
+              <span>{{ startingKey === `pkg:${pkg.id}` ? 'Menyiapkan...' : 'Mulai' }}</span>
+            </button>
+          </div>
+        </article>
+      </div>
+    </section>
+    </div>
+
+    <section v-else class="history" role="tabpanel">
       <div class="history-head">
         <h3>Riwayat Sesi</h3>
         <span v-if="!loading && sessions.length > 0" class="count-pill tabular-nums">
@@ -152,7 +274,11 @@ onMounted(fetchSessions)
 
       <div v-if="loading" class="empty">Memuat riwayat...</div>
       <div v-else-if="sessions.length === 0" class="empty">
-        Belum ada sesi latihan. Klik <strong>Mulai Tryout SKD</strong> untuk percobaan pertamamu.
+        Belum ada sesi latihan. Buka tab
+        <button type="button" class="inline-link" @click="activeTab = 'latihan'">
+          Latihan & Tryout
+        </button>
+        untuk percobaan pertamamu.
       </div>
       <div v-else class="table-wrap">
         <table>
@@ -233,6 +359,77 @@ onMounted(fetchSessions)
   color: var(--status-danger);
   background: var(--surface);
   font-size: 0.84rem;
+}
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 38px;
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 0.84rem;
+  font-weight: 600;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.tabs button:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.tabs button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tabs button.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.tab-count {
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.tabs button.active .tab-count {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
+.tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.inline-link {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.inline-link:hover {
+  text-decoration: underline;
 }
 
 .start-grid {
@@ -420,6 +617,143 @@ onMounted(fetchSessions)
   color: var(--text);
 }
 
+.bank-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.section-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.section-title-row h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.section-desc {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: 0.84rem;
+}
+
+.pkg-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 14px;
+}
+
+.pkg-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 18px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  transition: border-color 150ms ease;
+}
+
+.pkg-card:hover {
+  border-color: var(--border-strong);
+}
+
+.pkg-card.is-active-to {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--border));
+}
+
+.pkg-title {
+  margin: 2px 0 0;
+  font-size: 0.96rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.pkg-desc {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.pkg-breakdown {
+  margin: 2px 0 0;
+  font-size: 0.78rem;
+  color: var(--text-subtle);
+}
+
+.pkg-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.pkg-creator {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+}
+
+.pkg-creator-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.btn-pkg {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 13px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  font-size: 0.8rem;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.btn-pkg:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.btn-pkg:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .history {
   display: flex;
   flex-direction: column;
@@ -552,6 +886,21 @@ th {
 @media (max-width: 820px) {
   .start-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .tabs button {
+    min-height: 42px;
+  }
+
+  .pkg-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .btn-pkg {
+    min-height: 44px;
+    padding: 0 16px;
   }
 }
 </style>

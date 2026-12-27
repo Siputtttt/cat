@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { api, ApiError, type LeaderboardResponse } from '../../../lib/api'
+import { api, ApiError, type LeaderboardPackageOption, type LeaderboardResponse } from '../../../lib/api'
 import { currentUser } from '../../../lib/auth'
 import { alertError } from '../../../lib/alert'
 
@@ -9,15 +9,34 @@ const route = useRoute()
 const isDashboardContext = computed(() => route.path.startsWith('/dashboard'))
 
 const mode = ref<'tryout_skd' | 'practice'>('tryout_skd')
+const selectedPackageId = ref('')
+const packageOptions = ref<LeaderboardPackageOption[]>([])
+const initializedFilter = ref(false)
 const data = ref<LeaderboardResponse | null>(null)
 const loading = ref(true)
 const errorMsg = ref('')
 
-async function fetchLeaderboard() {
+async function fetchLeaderboard(packageFilter?: string) {
   loading.value = true
   errorMsg.value = ''
   try {
-    data.value = await api.leaderboard(mode.value, 25)
+    const pkgParam = mode.value === 'tryout_skd' ? (packageFilter ?? selectedPackageId.value) : undefined
+    const res = await api.leaderboard(mode.value, 25, pkgParam || undefined)
+
+    if (mode.value === 'tryout_skd') {
+      packageOptions.value = res.packages ?? []
+      // On first load, automatically scope to the active TO package so sessions don't mix.
+      if (!initializedFilter.value) {
+        initializedFilter.value = true
+        const activePkg = packageOptions.value.find((p) => p.is_active_tryout)
+        if (activePkg && !selectedPackageId.value) {
+          selectedPackageId.value = activePkg.id
+          data.value = await api.leaderboard('tryout_skd', 25, activePkg.id)
+          return
+        }
+      }
+    }
+    data.value = res
   } catch (err) {
     errorMsg.value = err instanceof ApiError ? err.message : 'Gagal memuat papan peringkat.'
     alertError('Gagal Memuat Adu Skor', errorMsg.value)
@@ -31,6 +50,18 @@ function switchMode(next: 'tryout_skd' | 'practice') {
   mode.value = next
   fetchLeaderboard()
 }
+
+function onPackageFilterChange(next: string) {
+  selectedPackageId.value = next
+  fetchLeaderboard(next)
+}
+
+const activeFilterLabel = computed(() => {
+  if (mode.value !== 'tryout_skd') return ''
+  if (selectedPackageId.value === 'random') return 'Tryout Acak (Tanpa Paket)'
+  const found = packageOptions.value.find((p) => p.id === selectedPackageId.value)
+  return found ? found.title : 'Semua Tryout SKD'
+})
 
 function formatDuration(secs: number): string {
   const m = Math.floor(secs / 60)
@@ -65,13 +96,30 @@ onMounted(fetchLeaderboard)
       </RouterLink>
     </div>
 
-    <div class="tabs">
-      <button type="button" :class="{ active: mode === 'tryout_skd' }" @click="switchMode('tryout_skd')">
-        Tryout SKD
-      </button>
-      <button type="button" :class="{ active: mode === 'practice' }" @click="switchMode('practice')">
-        Latihan per Subtes
-      </button>
+    <div class="filters-row">
+      <div class="tabs">
+        <button type="button" :class="{ active: mode === 'tryout_skd' }" @click="switchMode('tryout_skd')">
+          Tryout SKD
+        </button>
+        <button type="button" :class="{ active: mode === 'practice' }" @click="switchMode('practice')">
+          Latihan per Subtes
+        </button>
+      </div>
+
+      <label v-if="mode === 'tryout_skd' && packageOptions.length > 0" class="pkg-filter">
+        <span class="sr-only">Filter paket tryout</span>
+        <select
+          :value="selectedPackageId"
+          aria-label="Filter paket tryout"
+          @change="onPackageFilterChange(($event.target as HTMLSelectElement).value)"
+        >
+          <option value="">Semua Tryout SKD</option>
+          <option v-for="pkg in packageOptions" :key="pkg.id" :value="pkg.id">
+            {{ pkg.title }}{{ pkg.is_active_tryout ? ' (Aktif)' : '' }} — {{ pkg.participant_count }} peserta
+          </option>
+          <option value="random">Tryout Acak (Tanpa Paket)</option>
+        </select>
+      </label>
     </div>
 
     <div v-if="errorMsg" class="alert" role="alert">{{ errorMsg }}</div>
@@ -85,7 +133,12 @@ onMounted(fetchLeaderboard)
       </div>
 
       <div v-if="data.entries.length === 0" class="empty">
-        Belum ada hasil yang masuk peringkat untuk mode ini. Jadilah yang pertama!
+        <template v-if="mode === 'tryout_skd' && selectedPackageId">
+          Belum ada peserta yang menyelesaikan <strong>{{ activeFilterLabel }}</strong>. Jadilah yang pertama!
+        </template>
+        <template v-else>
+          Belum ada hasil yang masuk peringkat untuk mode ini. Jadilah yang pertama!
+        </template>
       </div>
 
       <div v-else class="table-wrap">
@@ -202,9 +255,54 @@ onMounted(fetchLeaderboard)
   font-size: 0.825rem;
 }
 
+.page.in-dashboard .filters-row {
+  margin-bottom: 12px;
+}
+
 .page.in-dashboard .tabs {
   gap: 6px;
-  margin-bottom: 12px;
+  margin-bottom: 0;
+}
+
+.filters-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.filters-row .tabs {
+  margin-bottom: 0;
+}
+
+.pkg-filter select {
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.pkg-filter select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: var(--accent);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
 }
 
 .page.in-dashboard .tabs button {

@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import { currentUser, isAdmin, isSuperAdmin, loadCurrentUser, setViewMode } from '../lib/auth'
+import { currentUser, isSuperAdmin, loadCurrentUser, setViewMode } from '../lib/auth'
 import HomeView from '../views/home/HomeView.vue'
 import AuthView from '../views/auth/AuthView.vue'
 import DashboardView from '../views/dashboard/beranda/DashboardView.vue'
@@ -9,7 +9,7 @@ import UserActivityView from '../views/dashboard/aktivitas/UserActivityView.vue'
 import ManageUsersView from '../views/dashboard/pengguna/ManageUsersView.vue'
 import CreateQuestionView from '../views/dashboard/soal/CreateQuestionView.vue'
 import QuestionPackagesView from '../views/dashboard/banksoal/QuestionPackagesView.vue'
-import AdminPlaceholderView from '../views/dashboard/placeholder/AdminPlaceholderView.vue'
+import SkdSettingsView from '../views/dashboard/pengaturan/SkdSettingsView.vue'
 import ExamView from '../views/exam/ExamView.vue'
 import ReviewView from '../views/dashboard/pembahasan/ReviewView.vue'
 import LeaderboardView from '../views/dashboard/leaderboard/LeaderboardView.vue'
@@ -66,46 +66,57 @@ const router = createRouter({
       meta: { requiresAuth: true, layout: 'dashboard', pageTitle: 'Adu Skor' },
     },
     {
+      path: '/dashboard/soal',
+      name: 'dashboard-soal',
+      component: CreateQuestionView,
+      meta: { requiresAuth: true, layout: 'dashboard', pageTitle: 'Soal' },
+    },
+    {
+      path: '/dashboard/bank-soal',
+      name: 'dashboard-bank-soal',
+      component: QuestionPackagesView,
+      meta: { requiresAuth: true, layout: 'dashboard', pageTitle: 'Bank Soal' },
+    },
+    {
       path: '/admin',
       name: 'admin-dashboard',
       component: AdminOverviewView,
-      meta: { requiresAuth: true, requiresAdmin: true, requiresSuperAdmin: true, layout: 'dashboard', pageTitle: 'Ringkasan Admin' },
+      meta: { requiresAuth: true, requiresSuperAdmin: true, layout: 'dashboard', pageTitle: 'Ringkasan Admin' },
     },
     {
       path: '/admin/users',
       name: 'admin-users',
       component: ManageUsersView,
-      meta: { requiresAuth: true, requiresAdmin: true, requiresSuperAdmin: true, layout: 'dashboard', pageTitle: 'Kelola Pengguna' },
+      meta: { requiresAuth: true, requiresSuperAdmin: true, layout: 'dashboard', pageTitle: 'Kelola Pengguna' },
     },
     {
       path: '/admin/monitoring',
       name: 'admin-monitoring',
       component: UserActivityView,
-      meta: { requiresAuth: true, requiresAdmin: true, requiresSuperAdmin: true, layout: 'dashboard', pageTitle: 'Aktivitas Pengguna' },
+      meta: { requiresAuth: true, requiresSuperAdmin: true, layout: 'dashboard', pageTitle: 'Aktivitas Pengguna' },
     },
     {
       path: '/admin/soal',
       name: 'admin-soal',
       component: CreateQuestionView,
-      meta: { requiresAuth: true, requiresAdmin: true, layout: 'dashboard', pageTitle: 'Soal' },
+      meta: { requiresAuth: true, requiresSuperAdmin: true, layout: 'dashboard', pageTitle: 'Soal' },
     },
     {
       path: '/admin/questions',
       name: 'admin-questions',
       component: QuestionPackagesView,
-      meta: { requiresAuth: true, requiresAdmin: true, layout: 'dashboard', pageTitle: 'Bank Soal' },
+      meta: { requiresAuth: true, requiresSuperAdmin: true, layout: 'dashboard', pageTitle: 'Bank Soal' },
     },
     {
       path: '/admin/settings',
       name: 'admin-settings',
-      component: AdminPlaceholderView,
-      props: { title: 'Pengaturan SKD', subtitle: 'Halaman konfigurasi passing grade, durasi ujian, dan formasi SKD.' },
-      meta: { requiresAuth: true, requiresAdmin: true, requiresSuperAdmin: true, layout: 'dashboard', pageTitle: 'Pengaturan SKD' },
+      component: SkdSettingsView,
+      meta: { requiresAuth: true, requiresSuperAdmin: true, layout: 'dashboard', pageTitle: 'Pengaturan SKD' },
     },
     {
       path: '/admin/:pathMatch(.*)*',
       redirect: '/admin',
-      meta: { requiresAuth: true, requiresAdmin: true },
+      meta: { requiresAuth: true, requiresSuperAdmin: true },
     },
     {
       path: '/exam/:id',
@@ -123,7 +134,7 @@ const router = createRouter({
 })
 
 router.beforeEach(async (to) => {
-  const isAdminRoute = Boolean(to.meta.requiresAdmin) || to.path === '/admin' || to.path.startsWith('/admin/')
+  const isAdminRoute = Boolean(to.meta.requiresSuperAdmin) || to.path === '/admin' || to.path.startsWith('/admin/')
   const needsAuth = Boolean(to.meta.requiresAuth) || isAdminRoute
 
   // Reuse cached user profile across navigation; backend APIs still enforce HttpOnly cookie + role on every request.
@@ -133,22 +144,18 @@ router.beforeEach(async (to) => {
     setViewMode('user')
     return { name: 'login', query: { next: to.fullPath } }
   }
-  if (isAdminRoute && !isAdmin.value) {
+  if (isAdminRoute && !isSuperAdmin.value) {
     setViewMode('user')
     return { name: 'dashboard' }
-  }
-  if (to.meta.requiresSuperAdmin && !isSuperAdmin.value) {
-    setViewMode('admin')
-    return { name: 'admin-questions' }
   }
   if ((to.name === 'login' || to.name === 'register') && currentUser.value) {
     return { name: 'dashboard' }
   }
-  if (isAdminRoute && isAdmin.value) {
+  if (isAdminRoute && isSuperAdmin.value) {
     setViewMode('admin')
-  } else if (to.path.startsWith('/dashboard') && isAdmin.value) {
+  } else if (to.path.startsWith('/dashboard') && isSuperAdmin.value) {
     setViewMode('user')
-  } else if (!isAdmin.value) {
+  } else if (!isSuperAdmin.value) {
     setViewMode('user')
   }
   return true

@@ -78,7 +78,7 @@ async function handleSubmit() {
         <ul class="side-list">
           <li>Auto-save tiap jawaban secara otomatis</li>
           <li>Pembahasan lengkap setelah sesi selesai</li>
-          <li>Akses peran superadmin, admin &amp; user terpisah</li>
+          <li>Akses peran superadmin &amp; user terpisah</li>
         </ul>
       </div>
 

@@ -122,8 +122,8 @@ const PRINCIPLES = [
     body: 'Satu skor terbaik per peserta, diurutkan dari kelulusan passing grade, total nilai, lalu durasi tercepat.',
   },
   {
-    title: 'Tiga peran terpisah',
-    body: 'Arsitektur sudah siap untuk superadmin, admin, dan user—lengkap dengan tombol pindah mode untuk pengelola.',
+    title: 'Dua peran terpisah',
+    body: 'Akses superadmin dan user terpisah jelas—lengkap dengan tombol pindah mode untuk pengelola.',
   },
 ]
 

@@ -26,9 +26,7 @@ export function riskLabel(level: IPTrafficEntry['risk_level']): string {
 }
 
 export function roleLabel(role: string): string {
-  if (role === 'superadmin') return 'Super Admin'
-  if (role === 'admin') return 'Admin'
-  return 'User'
+  return role === 'superadmin' ? 'Super Admin' : 'User'
 }
 
 export function alertBadgeClass(alert: TrafficAlertEntry): string {

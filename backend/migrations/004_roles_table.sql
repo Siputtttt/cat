@@ -1,5 +1,5 @@
--- Normalized roles table (single source of truth for user roles).
--- Backend startup also migrates existing users.role ENUM values to users.role_id via db.EnsureRolesSchema.
+-- Normalized roles table (single source of truth for user roles: superadmin and user).
+-- Backend startup also migrates legacy roles/users safely via db.EnsureRolesSchema.
 CREATE TABLE IF NOT EXISTS roles (
   id TINYINT UNSIGNED NOT NULL PRIMARY KEY,
   code VARCHAR(32) NOT NULL,
@@ -11,8 +11,7 @@ CREATE TABLE IF NOT EXISTS roles (
 
 INSERT INTO roles (id, code, name, description) VALUES
   (1, 'superadmin', 'Super Admin', 'Akses penuh termasuk monitoring trafik, keamanan, pengguna, bank soal, dan pengaturan SKD.'),
-  (2, 'admin', 'Admin', 'Fokus mengelola bank soal TWK, TIU, dan TKP.'),
-  (3, 'user', 'User', 'Peserta latihan dan tryout SKD.')
+  (2, 'user', 'User', 'Peserta latihan dan tryout SKD.')
 ON DUPLICATE KEY UPDATE
   code = VALUES(code),
   name = VALUES(name),

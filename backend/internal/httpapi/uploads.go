@@ -25,6 +25,13 @@ var (
 )
 
 func (s *apiServer) handleAdminUploadQuestionImage(w http.ResponseWriter, r *http.Request) {
+	if s.uploadLimiter != nil {
+		if ok, retryAfter := s.uploadLimiter.allow("upload:" + clientIP(r)); !ok {
+			rejectRateLimited(w, r, retryAfter, "Terlalu banyak unggahan gambar. Coba lagi sebentar.")
+			return
+		}
+	}
+
 	r.Body = http.MaxBytesReader(w, r.Body, maxQuestionImageBytes+(128<<10))
 	if err := r.ParseMultipartForm(maxQuestionImageBytes + (128 << 10)); err != nil {
 		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Ukuran file maksimal 2 MB.")

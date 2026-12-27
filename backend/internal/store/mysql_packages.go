@@ -37,12 +37,9 @@ func (s *MySQLStore) ListQuestionPackages(ctx context.Context, filter QuestionPa
 			args = append(args, uid)
 		}
 	}
-	if filter.IsActive != nil {
-		if *filter.IsActive {
-			conds = append(conds, "qp.is_active = 1")
-		} else {
-			conds = append(conds, "qp.is_active = 0")
-		}
+	if filter.IsActive != nil && domain.IsValidQuestionStatus(*filter.IsActive) {
+		conds = append(conds, "qp.is_active = ?")
+		args = append(args, *filter.IsActive)
 	}
 	if q := strings.TrimSpace(filter.Search); q != "" {
 		pattern := "%" + escapeLike(q) + "%"
@@ -75,15 +72,20 @@ func (s *MySQLStore) ListQuestionPackages(ctx context.Context, filter QuestionPa
 		listQuery := `
 			SELECT qp.id, qp.user_id, u.name, r.code, qp.title, qp.description,
 			       qp.duration_minutes, qp.question_ids, qp.twk_count, qp.tiu_count, qp.tkp_count,
-			       qp.is_active, qp.created_at
+			       qp.is_active, qp.review_note, qp.created_at,
+			       CASE WHEN cfg.active_package_id = qp.id THEN 1 ELSE 0 END AS is_active_tryout
 			FROM question_packages qp
 			LEFT JOIN users u ON u.id = qp.user_id
 			LEFT JOIN roles r ON r.id = u.role_id
+			LEFT JOIN skd_configs cfg ON cfg.code = ?
 			` + whereClause + `
-			ORDER BY qp.created_at DESC, qp.id ASC
+			ORDER BY is_active_tryout DESC, qp.created_at DESC, qp.id ASC
 			LIMIT ? OFFSET ?
 		`
-		listArgs := append(append([]any(nil), args...), limit, offset)
+		listArgs := make([]any, 0, len(args)+3)
+		listArgs = append(listArgs, defaultConfigCode)
+		listArgs = append(listArgs, args...)
+		listArgs = append(listArgs, limit, offset)
 		rows, err := s.db.QueryContext(ctx, listQuery, listArgs...)
 		if err != nil {
 			return QuestionPackagesResponse{}, err
@@ -187,19 +189,28 @@ func (s *MySQLStore) CreateQuestionPackage(ctx context.Context, input QuestionPa
 		return QuestionPackageEntry{}, err
 	}
 
-	activeInt := 1
-	if input.IsActive != nil && !*input.IsActive {
-		activeInt = 0
+	status := domain.QuestionStatusPending
+	if isSuperAdmin {
+		status = domain.QuestionStatusActive
+		if input.IsActive != nil {
+			if !domain.IsValidQuestionStatus(*input.IsActive) {
+				return QuestionPackageEntry{}, ErrInvalidInput
+			}
+			status = *input.IsActive
+		}
+	} else if input.IsActive != nil && *input.IsActive != domain.QuestionStatusPending {
+		return QuestionPackageEntry{}, ErrForbidden
 	}
+	noteVal := normalizeReviewNoteForStatus(status, input.ReviewNote)
 	now := config.Now()
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO question_packages (
 			id, user_id, title, description, duration_minutes,
-			question_ids, twk_count, tiu_count, tkp_count, is_active, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			question_ids, twk_count, tiu_count, tkp_count, is_active, review_note, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, id, actorUserID, input.Title, input.Description, input.DurationMinutes,
-		string(rawIDs), counts[domain.CategoryTWK], counts[domain.CategoryTIU], counts[domain.CategoryTKP], activeInt, now)
+		string(rawIDs), counts[domain.CategoryTWK], counts[domain.CategoryTIU], counts[domain.CategoryTKP], status, noteVal, now)
 	if err != nil {
 		return QuestionPackageEntry{}, err
 	}
@@ -218,13 +229,14 @@ func (s *MySQLStore) UpdateQuestionPackage(ctx context.Context, id string, input
 	defer func() { _ = tx.Rollback() }()
 
 	var ownerID sql.NullString
-	var currentActive int
+	var currentStatus int
+	var currentNote sql.NullString
 	err = tx.QueryRowContext(ctx, `
-		SELECT user_id, is_active
+		SELECT user_id, is_active, review_note
 		FROM question_packages
 		WHERE id = ? AND deleted_at IS NULL
 		FOR UPDATE
-	`, id).Scan(&ownerID, &currentActive)
+	`, id).Scan(&ownerID, &currentStatus, &currentNote)
 	if errors.Is(err, sql.ErrNoRows) {
 		return QuestionPackageEntry{}, ErrNotFound
 	}
@@ -232,6 +244,12 @@ func (s *MySQLStore) UpdateQuestionPackage(ctx context.Context, id string, input
 		return QuestionPackageEntry{}, err
 	}
 	if !isSuperAdmin && (!ownerID.Valid || ownerID.String != actorUserID) {
+		return QuestionPackageEntry{}, ErrForbidden
+	}
+	if input.IsActive != nil && !domain.IsValidQuestionStatus(*input.IsActive) {
+		return QuestionPackageEntry{}, ErrInvalidInput
+	}
+	if !isSuperAdmin && input.IsActive != nil && *input.IsActive != domain.QuestionStatusPending {
 		return QuestionPackageEntry{}, ErrForbidden
 	}
 
@@ -245,12 +263,31 @@ func (s *MySQLStore) UpdateQuestionPackage(ctx context.Context, id string, input
 		return QuestionPackageEntry{}, err
 	}
 
-	activeInt := currentActive
-	if input.IsActive != nil {
-		if *input.IsActive {
-			activeInt = 1
+	nextStatus := currentStatus
+	var nextNote sql.NullString
+	if !isSuperAdmin {
+		// Regular user edits always return the package to pending review and clear old feedback.
+		nextStatus = domain.QuestionStatusPending
+		nextNote = sql.NullString{Valid: false}
+	} else {
+		if input.IsActive != nil {
+			nextStatus = *input.IsActive
+		}
+		if nextStatus == domain.QuestionStatusRevision {
+			if input.ReviewNote != nil {
+				nextNote = normalizeReviewNoteForStatus(nextStatus, input.ReviewNote)
+			} else {
+				nextNote = currentNote
+			}
 		} else {
-			activeInt = 0
+			nextNote = sql.NullString{Valid: false}
+		}
+	}
+
+	// Guard: do not allow moving the active Tryout SKD package out of Active status.
+	if nextStatus != domain.QuestionStatusActive {
+		if err := ensurePackagesNotActiveTryoutTx(ctx, tx, []string{id}); err != nil {
+			return QuestionPackageEntry{}, err
 		}
 	}
 
@@ -258,10 +295,10 @@ func (s *MySQLStore) UpdateQuestionPackage(ctx context.Context, id string, input
 	_, err = tx.ExecContext(ctx, `
 		UPDATE question_packages
 		SET title = ?, description = ?, duration_minutes = ?,
-		    question_ids = ?, twk_count = ?, tiu_count = ?, tkp_count = ?, is_active = ?
+		    question_ids = ?, twk_count = ?, tiu_count = ?, tkp_count = ?, is_active = ?, review_note = ?
 		WHERE id = ? AND deleted_at IS NULL
 	`, input.Title, input.Description, input.DurationMinutes,
-		string(rawIDs), counts[domain.CategoryTWK], counts[domain.CategoryTIU], counts[domain.CategoryTKP], activeInt, id)
+		string(rawIDs), counts[domain.CategoryTWK], counts[domain.CategoryTIU], counts[domain.CategoryTKP], nextStatus, nextNote, id)
 	if err != nil {
 		return QuestionPackageEntry{}, err
 	}
@@ -272,16 +309,19 @@ func (s *MySQLStore) UpdateQuestionPackage(ctx context.Context, id string, input
 	return s.getQuestionPackageByID(ctx, id)
 }
 
-func (s *MySQLStore) SetQuestionPackageActive(ctx context.Context, id string, isActive bool, actorUserID string, isSuperAdmin bool) (QuestionPackageEntry, error) {
-	if _, err := s.BulkSetQuestionPackagesActive(ctx, []string{id}, isActive, actorUserID, isSuperAdmin); err != nil {
+func (s *MySQLStore) SetQuestionPackageStatus(ctx context.Context, id string, status int, reviewNote *string, actorUserID string, isSuperAdmin bool) (QuestionPackageEntry, error) {
+	if _, err := s.BulkSetQuestionPackagesStatus(ctx, []string{id}, status, reviewNote, actorUserID, isSuperAdmin); err != nil {
 		return QuestionPackageEntry{}, err
 	}
 	return s.getQuestionPackageByID(ctx, id)
 }
 
-func (s *MySQLStore) BulkSetQuestionPackagesActive(ctx context.Context, ids []string, isActive bool, actorUserID string, isSuperAdmin bool) (int, error) {
-	if len(ids) == 0 {
+func (s *MySQLStore) BulkSetQuestionPackagesStatus(ctx context.Context, ids []string, status int, reviewNote *string, actorUserID string, isSuperAdmin bool) (int, error) {
+	if len(ids) == 0 || !domain.IsValidQuestionStatus(status) {
 		return 0, ErrInvalidInput
+	}
+	if !isSuperAdmin && status != domain.QuestionStatusPending {
+		return 0, ErrForbidden
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -292,16 +332,18 @@ func (s *MySQLStore) BulkSetQuestionPackagesActive(ctx context.Context, ids []st
 	if err := verifyPackageOwnershipTx(ctx, tx, ids, actorUserID, isSuperAdmin); err != nil {
 		return 0, err
 	}
+	if status != domain.QuestionStatusActive {
+		if err := ensurePackagesNotActiveTryoutTx(ctx, tx, ids); err != nil {
+			return 0, err
+		}
+	}
 
 	placeholders, args := buildIDPlaceholders(ids)
-	activeInt := 0
-	if isActive {
-		activeInt = 1
-	}
-	updateArgs := append([]any{activeInt}, args...)
+	noteVal := normalizeReviewNoteForStatus(status, reviewNote)
+	updateArgs := append([]any{status, noteVal}, args...)
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE question_packages
-		SET is_active = ?
+		SET is_active = ?, review_note = ?
 		WHERE id IN (`+placeholders+`) AND deleted_at IS NULL
 	`, updateArgs...); err != nil {
 		return 0, err
@@ -324,6 +366,9 @@ func (s *MySQLStore) BulkSoftDeleteQuestionPackages(ctx context.Context, ids []s
 	defer func() { _ = tx.Rollback() }()
 
 	if err := verifyPackageOwnershipTx(ctx, tx, ids, actorUserID, isSuperAdmin); err != nil {
+		return 0, err
+	}
+	if err := ensurePackagesNotActiveTryoutTx(ctx, tx, ids); err != nil {
 		return 0, err
 	}
 
@@ -546,16 +591,35 @@ func verifyPackageOwnershipTx(ctx context.Context, tx *sql.Tx, ids []string, act
 	return nil
 }
 
+func ensurePackagesNotActiveTryoutTx(ctx context.Context, tx *sql.Tx, ids []string) error {
+	var activePkgID sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT active_package_id FROM skd_configs WHERE code = ?`, defaultConfigCode).Scan(&activePkgID)
+	if errors.Is(err, sql.ErrNoRows) || !activePkgID.Valid || activePkgID.String == "" {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if id == activePkgID.String {
+			return ErrPackageInUse
+		}
+	}
+	return nil
+}
+
 func (s *MySQLStore) getQuestionPackageByID(ctx context.Context, id string) (QuestionPackageEntry, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT qp.id, qp.user_id, u.name, r.code, qp.title, qp.description,
 		       qp.duration_minutes, qp.question_ids, qp.twk_count, qp.tiu_count, qp.tkp_count,
-		       qp.is_active, qp.created_at
+		       qp.is_active, qp.review_note, qp.created_at,
+		       CASE WHEN cfg.active_package_id = qp.id THEN 1 ELSE 0 END AS is_active_tryout
 		FROM question_packages qp
 		LEFT JOIN users u ON u.id = qp.user_id
 		LEFT JOIN roles r ON r.id = u.role_id
+		LEFT JOIN skd_configs cfg ON cfg.code = ?
 		WHERE qp.id = ? AND qp.deleted_at IS NULL
-	`, id)
+	`, defaultConfigCode, id)
 	entry, err := scanQuestionPackageRow(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return QuestionPackageEntry{}, ErrNotFound
@@ -568,7 +632,7 @@ func (s *MySQLStore) listPackageCreators(ctx context.Context) ([]QuestionCreator
 		SELECT u.id, u.name, r.code
 		FROM users u
 		JOIN roles r ON r.id = u.role_id
-		WHERE r.code IN ('superadmin', 'admin')
+		WHERE r.code = 'superadmin'
 		   OR EXISTS (SELECT 1 FROM question_packages qp WHERE qp.user_id = u.id AND qp.deleted_at IS NULL)
 		ORDER BY r.id ASC, u.name ASC
 	`)
@@ -590,9 +654,9 @@ func (s *MySQLStore) listPackageCreators(ctx context.Context) ([]QuestionCreator
 
 func scanQuestionPackageRow(s rowScanner) (QuestionPackageEntry, error) {
 	var e QuestionPackageEntry
-	var uid, cname, crole sql.NullString
+	var uid, cname, crole, note sql.NullString
 	var rawIDs []byte
-	var activeInt int
+	var statusInt, isActiveTryoutInt int
 	if err := s.Scan(
 		&e.ID,
 		&uid,
@@ -605,12 +669,19 @@ func scanQuestionPackageRow(s rowScanner) (QuestionPackageEntry, error) {
 		&e.TWKCount,
 		&e.TIUCount,
 		&e.TKPCount,
-		&activeInt,
+		&statusInt,
+		&note,
 		&e.CreatedAt,
+		&isActiveTryoutInt,
 	); err != nil {
 		return QuestionPackageEntry{}, err
 	}
-	e.IsActive = activeInt == 1
+	e.IsActive = statusInt
+	e.IsActiveTryout = isActiveTryoutInt == 1
+	if note.Valid && strings.TrimSpace(note.String) != "" {
+		v := strings.TrimSpace(note.String)
+		e.ReviewNote = &v
+	}
 	if uid.Valid {
 		v := uid.String
 		e.UserID = &v
@@ -635,4 +706,48 @@ func scanQuestionPackageRow(s rowScanner) (QuestionPackageEntry, error) {
 	e.QuestionIDs = qids
 	e.TotalQuestions = e.TWKCount + e.TIUCount + e.TKPCount
 	return e, nil
+}
+
+// ListApprovedPackages returns all active (approved), non-deleted question packages with safe public metadata.
+func (s *MySQLStore) ListApprovedPackages(ctx context.Context) ([]PublicQuestionPackageEntry, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT qp.id, qp.title, qp.description, qp.duration_minutes,
+		       qp.twk_count, qp.tiu_count, qp.tkp_count,
+		       COALESCE(NULLIF(TRIM(u.name), ''), 'Sistem') AS creator_name,
+		       CASE WHEN cfg.active_package_id = qp.id THEN 1 ELSE 0 END AS is_active_tryout,
+		       qp.created_at
+		FROM question_packages qp
+		LEFT JOIN users u ON u.id = qp.user_id
+		LEFT JOIN skd_configs cfg ON cfg.code = ?
+		WHERE qp.is_active = ? AND qp.deleted_at IS NULL
+		ORDER BY is_active_tryout DESC, qp.created_at DESC, qp.id ASC
+	`, defaultConfigCode, domain.QuestionStatusActive)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	items := make([]PublicQuestionPackageEntry, 0)
+	for rows.Next() {
+		var e PublicQuestionPackageEntry
+		var isActiveTryoutInt int
+		if err := rows.Scan(
+			&e.ID,
+			&e.Title,
+			&e.Description,
+			&e.DurationMinutes,
+			&e.TWKCount,
+			&e.TIUCount,
+			&e.TKPCount,
+			&e.CreatorName,
+			&isActiveTryoutInt,
+			&e.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		e.TotalQuestions = e.TWKCount + e.TIUCount + e.TKPCount
+		e.IsActiveTryout = isActiveTryoutInt == 1
+		items = append(items, e)
+	}
+	return items, rows.Err()
 }

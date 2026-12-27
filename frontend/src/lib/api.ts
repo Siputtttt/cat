@@ -4,7 +4,7 @@ export interface HealthResponse {
   database?: string
 }
 
-export type UserRole = 'superadmin' | 'admin' | 'user'
+export type UserRole = 'superadmin' | 'user'
 
 export interface User {
   id: string
@@ -120,13 +120,15 @@ export interface QuestionPackage {
   tiu_count: number
   tkp_count: number
   total_questions: number
-  is_active: boolean
+  is_active: QuestionStatus
+  is_active_tryout?: boolean
+  review_note: string | null
   created_at: string
 }
 
 export interface QuestionPackagesParams {
   user_id?: string
-  is_active?: 'true' | 'false' | ''
+  is_active?: '0' | '1' | '2' | ''
   search?: string
   limit?: number | 'all'
   offset?: number
@@ -140,6 +142,20 @@ export interface QuestionPackagesResponse {
   default_duration: number
   availability: QuestionCategoryQuota[]
   creators?: QuestionCreatorOption[]
+}
+
+export interface PublicQuestionPackage {
+  id: string
+  title: string
+  description: string
+  duration_minutes: number
+  twk_count: number
+  tiu_count: number
+  tkp_count: number
+  total_questions: number
+  creator_name: string
+  is_active_tryout: boolean
+  created_at: string
 }
 
 export interface PackagePoolQuestion {
@@ -162,7 +178,8 @@ export interface QuestionPackagePayload {
   description: string
   duration_minutes: number
   question_ids: string[]
-  is_active: boolean
+  is_active?: QuestionStatus
+  review_note?: string | null
 }
 
 export type TrafficRange = '1h' | '24h' | '7d'
@@ -229,7 +246,6 @@ export interface TrafficAlertEntry {
 export interface AdminOverview {
   total_users: number
   superadmin_count: number
-  admin_count: number
   regular_user_count: number
   total_questions: number
   active_sessions: number
@@ -259,6 +275,21 @@ export interface SKDConfig {
   total_questions: number
   total_max_score: number
   subtests: SubtestConfig[]
+  active_package_id?: string | null
+  active_package_title?: string | null
+  updated_at?: string
+}
+
+export interface UpdateSKDConfigPayload {
+  formation: string
+  duration_minutes: number
+  twk_count: number
+  twk_pg: number
+  tiu_count: number
+  tiu_pg: number
+  tkp_count: number
+  tkp_pg: number
+  active_package_id: string | null
 }
 
 export interface PassingGrades {
@@ -269,6 +300,7 @@ export interface PassingGrades {
 
 export interface SessionSummary {
   id: string
+  package_id?: string | null
   mode: 'tryout_skd' | 'practice'
   category_filter: 'TWK' | 'TIU' | 'TKP' | null
   title: string
@@ -329,10 +361,19 @@ export interface LeaderboardEntry {
   is_me: boolean
 }
 
+export interface LeaderboardPackageOption {
+  id: string
+  title: string
+  participant_count: number
+  is_active_tryout: boolean
+}
+
 export interface LeaderboardResponse {
   mode: 'tryout_skd' | 'practice'
+  package_id?: string | null
   entries: LeaderboardEntry[]
   my_best: LeaderboardEntry | null
+  packages?: LeaderboardPackageOption[]
 }
 
 export interface ApiErrorDetail {
@@ -427,8 +468,11 @@ export const api = {
     request<{ user: User }>('/api/auth/login', { method: 'POST', body: JSON.stringify(payload) }),
   logout: () => request<{ status: string }>('/api/auth/logout', { method: 'POST' }),
 
+  listApprovedPackages: () => request<{ packages: PublicQuestionPackage[] }>('/api/packages'),
+
   createSession: (payload: {
     mode: 'tryout_skd' | 'practice'
+    package_id?: string
     category?: 'TWK' | 'TIU' | 'TKP'
     question_count?: number
     duration_minutes?: number
@@ -447,8 +491,13 @@ export const api = {
   submitSession: (id: string) =>
     request<SessionSummary>(`/api/sessions/${encodeURIComponent(id)}/submit`, { method: 'POST' }),
 
-  leaderboard: (mode: 'tryout_skd' | 'practice' = 'tryout_skd', limit = 20) =>
-    request<LeaderboardResponse>(`/api/leaderboard?mode=${encodeURIComponent(mode)}&limit=${limit}`),
+  leaderboard: (mode: 'tryout_skd' | 'practice' = 'tryout_skd', limit = 20, packageId?: string) => {
+    const qs = new URLSearchParams({ mode, limit: String(limit) })
+    if (mode === 'tryout_skd' && packageId) {
+      qs.set('package_id', packageId)
+    }
+    return request<LeaderboardResponse>(`/api/leaderboard?${qs.toString()}`)
+  },
 
   adminOverview: (range: TrafficRange = '24h') =>
     request<AdminOverview>(`/api/admin/overview?range=${encodeURIComponent(range)}`),
@@ -465,6 +514,12 @@ export const api = {
     }),
   adminDeleteUser: (id: string) =>
     request<{ id: string }>(`/api/admin/users/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  adminGetSKDConfig: () => request<SKDConfig>('/api/admin/skd-config'),
+  adminUpdateSKDConfig: (payload: UpdateSKDConfigPayload) =>
+    request<SKDConfig>('/api/admin/skd-config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
 
   adminListQuestions: (params: AdminQuestionsParams = {}) => {
     const qs = new URLSearchParams()
@@ -543,15 +598,22 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
-  adminSetPackageActive: (id: string, isActive: boolean) =>
+  adminSetPackageStatus: (id: string, status: QuestionStatus, reviewNote?: string | null) =>
     request<{ package: QuestionPackage }>(`/api/admin/packages/${encodeURIComponent(id)}/status`, {
       method: 'PATCH',
-      body: JSON.stringify({ is_active: isActive }),
+      body: JSON.stringify({
+        is_active: status,
+        ...(reviewNote !== undefined ? { review_note: reviewNote } : {}),
+      }),
     }),
-  adminBulkSetPackagesActive: (ids: string[], isActive: boolean) =>
+  adminBulkSetPackagesStatus: (ids: string[], status: QuestionStatus, reviewNote?: string | null) =>
     request<{ affected: number }>('/api/admin/packages/bulk-status', {
       method: 'POST',
-      body: JSON.stringify({ ids, is_active: isActive }),
+      body: JSON.stringify({
+        ids,
+        is_active: status,
+        ...(reviewNote !== undefined ? { review_note: reviewNote } : {}),
+      }),
     }),
   adminBulkDeletePackages: (ids: string[]) =>
     request<{ affected: number }>('/api/admin/packages/bulk-delete', {
