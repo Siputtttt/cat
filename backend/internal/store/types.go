@@ -57,13 +57,14 @@ type SKDConfigUpdate struct {
 
 // UserRow stores database user record including password hash (internal only).
 type UserRow struct {
-	ID           string
-	Name         string
-	Email        string
-	RoleID       uint8
-	Role         string
-	PasswordHash string
-	CreatedAt    time.Time
+	ID                    string
+	Name                  string
+	Email                 string
+	RoleID                uint8
+	Role                  string
+	PasswordHash          string
+	OnboardingCompletedAt *time.Time
+	CreatedAt             time.Time
 }
 
 // AdminUserEntry represents a safe user record returned to superadmin management endpoints (never includes password_hash).
@@ -280,6 +281,7 @@ type LeaderboardPackageOption struct {
 type LeaderboardResponse struct {
 	Mode      string                     `json:"mode"`
 	PackageID *string                    `json:"package_id"`
+	Category  *string                    `json:"category"`
 	Entries   []LeaderboardEntry         `json:"entries"`
 	MyBest    *LeaderboardEntry          `json:"my_best"`
 	Packages  []LeaderboardPackageOption `json:"packages"`

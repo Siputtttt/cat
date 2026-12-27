@@ -71,6 +71,10 @@ func main() {
 		logger.Error("failed ensuring active tryout package schema", "error", err)
 		os.Exit(1)
 	}
+	if err := db.EnsureUserOnboardingSchema(ctx, conn); err != nil {
+		logger.Error("failed ensuring user onboarding schema", "error", err)
+		os.Exit(1)
+	}
 
 	myStore := store.NewMySQLStore(conn)
 	if err := myStore.SeedDefaultSKDConfig(ctx); err != nil {

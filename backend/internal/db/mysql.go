@@ -579,6 +579,24 @@ func EnsureActiveTryoutPackageSchema(ctx context.Context, conn *sql.DB) error {
 	return nil
 }
 
+// EnsureUserOnboardingSchema idempotently adds users.onboarding_completed_at
+// so each user sees the first-time tutorial once across devices.
+func EnsureUserOnboardingSchema(ctx context.Context, conn *sql.DB) error {
+	hasCol, err := columnExists(ctx, conn, "users", "onboarding_completed_at")
+	if err != nil {
+		return err
+	}
+	if !hasCol {
+		if _, err := conn.ExecContext(ctx, `
+			ALTER TABLE users
+			ADD COLUMN onboarding_completed_at DATETIME(3) NULL AFTER password_hash
+		`); err != nil {
+			return fmt.Errorf("add users.onboarding_completed_at column: %w", err)
+		}
+	}
+	return nil
+}
+
 func tableExists(ctx context.Context, conn *sql.DB, tableName string) (bool, error) {
 	var count int
 	err := conn.QueryRowContext(ctx, `

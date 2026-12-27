@@ -865,7 +865,7 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- SKD Quota Summary Strip -->
-    <div v-if="summary.length > 0" class="quota-grid" aria-label="Ringkasan kuota bank soal SKD">
+    <div v-if="summary.length > 0" class="quota-grid" data-tour="soal-quota" aria-label="Ringkasan kuota bank soal SKD">
       <article v-for="item in summary" :key="item.category" class="quota-card">
         <div class="quota-top">
           <div class="quota-label">
@@ -896,7 +896,7 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- Inline Filter Toolbar (outside / above table card) -->
-    <div class="toolbar" role="search" aria-label="Filter daftar soal">
+    <div class="toolbar" data-tour="soal-toolbar" role="search" aria-label="Filter daftar soal">
       <div class="search-wrap">
         <Search :size="15" :stroke-width="2" class="search-icon" aria-hidden="true" />
         <input
@@ -1051,7 +1051,7 @@ onBeforeUnmount(() => {
             <RefreshCw :size="15" :stroke-width="2" :class="{ 'icon-spin': refreshing }" aria-hidden="true" />
             <span>{{ refreshing ? 'Memuat...' : 'Muat Ulang' }}</span>
           </button>
-          <button type="button" class="primary-btn with-icon" @click="openCreateModal">
+          <button type="button" class="primary-btn with-icon" data-tour="soal-add-btn" @click="openCreateModal">
             <Plus :size="16" :stroke-width="2.2" aria-hidden="true" />
             <span>Tambah Soal</span>
           </button>
@@ -1932,9 +1932,9 @@ onBeforeUnmount(() => {
   z-index: 40;
   width: min(280px, 90vw);
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--surface);
-  box-shadow: 0 10px 28px rgba(15, 20, 18, 0.12);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-md);
   overflow: hidden;
 }
 
@@ -2063,13 +2063,13 @@ onBeforeUnmount(() => {
 }
 
 .primary-btn {
-  border: 1px solid var(--accent);
-  background: var(--accent);
-  color: var(--accent-contrast);
+  border: 1px solid var(--primary-border);
+  background: var(--primary);
+  color: var(--primary-contrast);
 }
 
 .primary-btn:hover:not(:disabled) {
-  background: var(--accent-hover);
+  background: var(--primary-hover);
 }
 
 .secondary-btn {
@@ -2668,7 +2668,8 @@ tbody tr:hover {
   position: fixed;
   inset: 0;
   z-index: 60;
-  background: rgba(15, 20, 18, 0.48);
+  background: var(--overlay-bg);
+  backdrop-filter: blur(6px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2681,8 +2682,9 @@ tbody tr:hover {
   display: flex;
   flex-direction: column;
   border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-lg);
   overflow: hidden;
 }
 
@@ -2889,10 +2891,10 @@ tbody tr:hover {
   width: 268px;
   padding: 12px 13px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-elevated);
   color: var(--text);
-  box-shadow: 0 12px 30px rgba(15, 20, 18, 0.14);
+  box-shadow: var(--shadow-md);
   display: flex;
   flex-direction: column;
   gap: 6px;

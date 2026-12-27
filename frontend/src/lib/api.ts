@@ -12,6 +12,7 @@ export interface User {
   email: string
   role_id: number
   role: UserRole
+  onboarding_completed_at: string | null
   created_at: string
 }
 
@@ -368,9 +369,12 @@ export interface LeaderboardPackageOption {
   is_active_tryout: boolean
 }
 
+export type SubtestCategory = 'TWK' | 'TIU' | 'TKP'
+
 export interface LeaderboardResponse {
   mode: 'tryout_skd' | 'practice'
   package_id?: string | null
+  category?: SubtestCategory | null
   entries: LeaderboardEntry[]
   my_best: LeaderboardEntry | null
   packages?: LeaderboardPackageOption[]
@@ -462,6 +466,8 @@ export const api = {
   skdConfig: () => request<SKDConfig>('/api/skd-config'),
 
   me: () => request<{ user: User }>('/api/auth/me'),
+  completeOnboarding: () =>
+    request<{ onboarding_completed_at: string }>('/api/auth/onboarding/complete', { method: 'POST' }),
   register: (payload: { name: string; email: string; password: string }) =>
     request<{ user: User }>('/api/auth/register', { method: 'POST', body: JSON.stringify(payload) }),
   login: (payload: { email: string; password: string }) =>
@@ -491,10 +497,18 @@ export const api = {
   submitSession: (id: string) =>
     request<SessionSummary>(`/api/sessions/${encodeURIComponent(id)}/submit`, { method: 'POST' }),
 
-  leaderboard: (mode: 'tryout_skd' | 'practice' = 'tryout_skd', limit = 20, packageId?: string) => {
+  leaderboard: (
+    mode: 'tryout_skd' | 'practice' = 'tryout_skd',
+    limit = 20,
+    packageId?: string,
+    category?: SubtestCategory,
+  ) => {
     const qs = new URLSearchParams({ mode, limit: String(limit) })
     if (mode === 'tryout_skd' && packageId) {
       qs.set('package_id', packageId)
+    }
+    if (mode === 'practice' && category) {
+      qs.set('category', category)
     }
     return request<LeaderboardResponse>(`/api/leaderboard?${qs.toString()}`)
   },

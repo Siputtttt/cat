@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { CircleHelp, X } from '@lucide/vue'
 import { api, ApiError, resolveAssetUrl, type SessionDetail, type SessionQuestion } from '../../lib/api'
 import { alertError, alertInfo, confirmAction, toastSuccess, toastWarning } from '../../lib/alert'
 
@@ -17,6 +18,7 @@ const saveStatus = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
 const submitting = ref(false)
 const confirmingSubmit = ref(false)
 const showNavDrawer = ref(false)
+const showExamHelp = ref(false)
 
 let timerId: number | undefined
 let deadlineMs = 0
@@ -170,6 +172,13 @@ async function submitExam(isAuto = false) {
 }
 
 function handleKeydown(ev: KeyboardEvent) {
+  if (showExamHelp.value) {
+    if (ev.key === 'Escape') {
+      ev.preventDefault()
+      showExamHelp.value = false
+    }
+    return
+  }
   if (confirmingSubmit.value || !currentQuestion.value) return
   const tag = (ev.target as HTMLElement | null)?.tagName
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
@@ -218,6 +227,16 @@ onBeforeUnmount(() => {
           <span class="timer tabular-nums" :class="{ low: isLowTime }" aria-live="polite">
             {{ formattedTime }}
           </span>
+          <button
+            type="button"
+            class="help-toggle"
+            aria-label="Cara mengerjakan tes CAT"
+            title="Cara mengerjakan tes"
+            @click="showExamHelp = true"
+          >
+            <CircleHelp :size="15" :stroke-width="2" aria-hidden="true" />
+            <span>Panduan</span>
+          </button>
           <button
             type="button"
             class="drawer-toggle"
@@ -354,6 +373,61 @@ onBeforeUnmount(() => {
           <span><i class="swatch"></i> Kosong</span>
         </div>
       </aside>
+    </div>
+
+    <!-- Optional Calm In-Exam Quick Guide -->
+    <div
+      v-if="showExamHelp"
+      class="modal-backdrop"
+      role="presentation"
+      @click.self="showExamHelp = false"
+    >
+      <div class="modal help-modal" role="dialog" aria-modal="true" aria-labelledby="exam-help-title">
+        <div class="help-head">
+          <h2 id="exam-help-title">Cara Mengerjakan Tes CAT</h2>
+          <button
+            type="button"
+            class="help-close"
+            aria-label="Tutup panduan tes"
+            @click="showExamHelp = false"
+          >
+            <X :size="16" :stroke-width="2" aria-hidden="true" />
+          </button>
+        </div>
+
+        <ol class="help-steps">
+          <li>
+            <strong>Pilih jawaban:</strong> Klik salah satu opsi <strong>A–E</strong> (atau tekan
+            tombol huruf <code>A–E</code> di keyboard). Jawaban langsung tersimpan otomatis ke
+            server.
+          </li>
+          <li>
+            <strong>Tandai Ragu-ragu:</strong> Klik tombol <strong>Ragu-ragu</strong> (atau tekan
+            <code>F</code>) jika ingin meninjau ulang soal sebelum dikumpulkan.
+          </li>
+          <li>
+            <strong>Berpindah nomor:</strong> Gunakan tombol <strong>Sebelumnya / Berikutnya</strong>,
+            panah <code>←</code> / <code>→</code>, atau klik angka pada panel <strong>Navigasi Soal</strong>
+            (Biru = dijawab, Kuning = ragu, Netral = kosong).
+          </li>
+          <li>
+            <strong>Aturan nilai:</strong> TWK &amp; TIU benar <strong>+5</strong>, salah/kosong
+            <strong>0</strong>. TKP setiap opsi bernilai <strong>1–5</strong>, kosong
+            <strong>0</strong> — usahakan seluruh soal TKP terjawab.
+          </li>
+          <li>
+            <strong>Mengumpulkan tes:</strong> Klik <strong>Selesai</strong> di kanan atas (atau
+            <strong>Kumpulkan</strong> di nomor terakhir). Jika waktu server habis, tes otomatis
+            dikumpulkan dan halaman <strong>Pembahasan</strong> langsung terbuka.
+          </li>
+        </ol>
+
+        <div class="modal-actions">
+          <button type="button" class="ctrl-btn next-btn" @click="showExamHelp = false">
+            Lanjutkan Mengerjakan
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 </template>
@@ -571,13 +645,9 @@ onBeforeUnmount(() => {
 }
 
 .option.selected .opt-key {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: #ffffff;
-}
-
-[data-theme='dark'] .option.selected .opt-key {
-  color: #0b1120;
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-contrast);
 }
 
 .opt-text {
@@ -616,13 +686,13 @@ onBeforeUnmount(() => {
 }
 
 .next-btn {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: #ffffff;
+  border-color: var(--primary-border);
+  background: var(--primary);
+  color: var(--primary-contrast);
 }
 
-[data-theme='dark'] .next-btn {
-  color: #0b1120;
+.next-btn:hover:not(:disabled) {
+  background: var(--primary-hover);
 }
 
 .shortcut-hint {
@@ -742,7 +812,8 @@ onBeforeUnmount(() => {
   position: fixed;
   inset: 0;
   z-index: 50;
-  background: rgba(15, 23, 42, 0.55);
+  background: var(--overlay-bg);
+  backdrop-filter: blur(5px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -753,9 +824,10 @@ onBeforeUnmount(() => {
   width: 100%;
   max-width: 420px;
   padding: 24px;
-  background: var(--surface);
-  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
 }
 
 .modal h2 {
@@ -775,7 +847,89 @@ onBeforeUnmount(() => {
   gap: 10px;
 }
 
+.help-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 36px;
+  padding: 0 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-inset);
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  font-weight: 600;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.help-toggle:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+  color: var(--accent-light);
+}
+
+.help-modal {
+  max-width: 480px;
+}
+
+.help-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.help-head h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.help-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-inset);
+  color: var(--text-muted);
+}
+
+.help-close:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.help-steps {
+  margin: 0 0 18px;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+
+.help-steps code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--surface-inset);
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+}
+
 @media (max-width: 900px) {
+  .help-toggle span {
+    display: none;
+  }
+
+  .help-toggle {
+    padding: 0 9px;
+  }
   .drawer-toggle {
     display: inline-flex;
     align-items: center;

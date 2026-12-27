@@ -26,12 +26,13 @@ type Store interface {
 	CreateAuthSession(ctx context.Context, tokenHash, userID string, expiresAt time.Time) error
 	GetUserBySessionTokenHash(ctx context.Context, tokenHash string) (auth.User, error)
 	DeleteAuthSession(ctx context.Context, tokenHash string) error
+	CompleteUserOnboarding(ctx context.Context, userID string) (time.Time, error)
 	CreateExamSession(ctx context.Context, params store.CreateSessionParams) (store.SessionSummary, error)
 	ListUserSessions(ctx context.Context, userID string, limit int) ([]store.SessionSummary, error)
 	GetSessionDetail(ctx context.Context, sessionID, userID string) (store.SessionDetail, error)
 	SaveAnswer(ctx context.Context, sessionID, userID, questionID string, selectedKey *string, isFlagged bool) error
 	SubmitSession(ctx context.Context, sessionID, userID string) (store.SessionSummary, error)
-	GetLeaderboard(ctx context.Context, mode, packageFilter string, limit int, currentUserID string) (store.LeaderboardResponse, error)
+	GetLeaderboard(ctx context.Context, mode, packageFilter, categoryFilter string, limit int, currentUserID string) (store.LeaderboardResponse, error)
 	GetAdminOverview(ctx context.Context, rangeKey string) (store.AdminOverview, error)
 	ListAdminUsers(ctx context.Context) ([]store.AdminUserEntry, error)
 	CreateAdminUser(ctx context.Context, params store.AdminCreateUserParams) (store.AdminUserEntry, error)
@@ -96,6 +97,7 @@ func NewHandlerWithRecorder(cfg config.Config, logger *slog.Logger, st Store, re
 	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/auth/me", s.requireAuth(s.handleMe))
+	mux.HandleFunc("POST /api/auth/onboarding/complete", s.requireAuth(s.handleCompleteOnboarding))
 
 	mux.HandleFunc("GET /api/packages", s.requireAuth(s.handleListApprovedPackages))
 	mux.HandleFunc("POST /api/sessions", s.requireAuth(s.handleCreateSession))
@@ -322,12 +324,13 @@ func (s *apiServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	markTrafficUser(r, row.ID)
 	writeSuccess(w, http.StatusOK, "Berhasil masuk.", map[string]any{
 		"user": auth.User{
-			ID:        row.ID,
-			Name:      row.Name,
-			Email:     row.Email,
-			RoleID:    row.RoleID,
-			Role:      row.Role,
-			CreatedAt: row.CreatedAt,
+			ID:                    row.ID,
+			Name:                  row.Name,
+			Email:                 row.Email,
+			RoleID:                row.RoleID,
+			Role:                  row.Role,
+			OnboardingCompletedAt: row.OnboardingCompletedAt,
+			CreatedAt:             row.CreatedAt,
 		},
 	})
 }
@@ -356,6 +359,23 @@ func (s *apiServer) handleLogout(w http.ResponseWriter, r *http.Request) {
 func (s *apiServer) handleMe(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFromContext(r.Context())
 	writeSuccess(w, http.StatusOK, "Profil pengguna berhasil dimuat.", map[string]any{"user": user})
+}
+
+func (s *apiServer) handleCompleteOnboarding(w http.ResponseWriter, r *http.Request) {
+	user, _ := auth.UserFromContext(r.Context())
+	completedAt, err := s.store.CompleteUserOnboarding(r.Context(), user.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, ErrCodeNotFound, "Pengguna tidak ditemukan.")
+		return
+	}
+	if err != nil {
+		s.logger.Error("complete onboarding failed", "user_id", user.ID, "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternal, "Gagal menyimpan status panduan.")
+		return
+	}
+	writeSuccess(w, http.StatusOK, "Status panduan berhasil disimpan.", map[string]any{
+		"onboarding_completed_at": completedAt,
+	})
 }
 
 func (s *apiServer) handleCreateSession(w http.ResponseWriter, r *http.Request) {
@@ -515,6 +535,11 @@ func (s *apiServer) handleLeaderboard(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Parameter package_id tidak valid.")
 		return
 	}
+	category := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("category")))
+	if category != "" && !domain.IsValidCategory(category) {
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Parameter category tidak valid. Gunakan TWK, TIU, atau TKP.")
+		return
+	}
 	limit := parseLimitParam(r.URL.Query().Get("limit"), 20, 100)
 
 	var currentUserID string
@@ -522,7 +547,7 @@ func (s *apiServer) handleLeaderboard(w http.ResponseWriter, r *http.Request) {
 		currentUserID = u.ID
 	}
 
-	data, err := s.store.GetLeaderboard(r.Context(), mode, packageID, limit, currentUserID)
+	data, err := s.store.GetLeaderboard(r.Context(), mode, packageID, category, limit, currentUserID)
 	if err != nil {
 		s.logger.Error("get leaderboard failed", "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternal, "Gagal memuat papan peringkat.")

@@ -192,13 +192,9 @@ const filteredAlerts = computed(() => {
 
 .filter-btn.active {
   background: var(--surface);
-  border-color: var(--border);
+  border-color: var(--accent-border);
   color: var(--text);
-  box-shadow: 0 1px 2px rgba(28, 29, 26, 0.06);
-}
-
-[data-theme='dark'] .filter-btn.active {
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-sm);
 }
 
 .filter-count {

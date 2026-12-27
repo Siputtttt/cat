@@ -7,6 +7,7 @@ import {
   Brain,
   CalendarDays,
   CheckCircle2,
+  CircleHelp,
   ClipboardCheck,
   Clock,
   HeartHandshake,
@@ -25,6 +26,7 @@ import {
 } from '../../../lib/api'
 import { currentUser } from '../../../lib/auth'
 import { alertError } from '../../../lib/alert'
+import { startFullTour } from '../../../lib/onboarding'
 
 const router = useRouter()
 
@@ -214,7 +216,7 @@ onMounted(loadDashboard)
         </p>
       </div>
 
-      <div class="hero-actions">
+      <div class="hero-actions" data-tour="dash-hero-actions">
         <RouterLink to="/dashboard/latihan" class="btn-secondary">
           Semua Latihan
         </RouterLink>
@@ -279,7 +281,7 @@ onMounted(loadDashboard)
       </div>
 
       <!-- KPI Strip -->
-      <div class="kpi-grid">
+      <div class="kpi-grid" data-tour="dash-kpis">
         <article class="kpi-card">
           <div class="kpi-head">
             <span class="kpi-label">Total Sesi</span>
@@ -354,9 +356,15 @@ onMounted(loadDashboard)
             </div>
             <strong>Belum ada riwayat sesi</strong>
             <p>Mulai tryout SKD pertamamu untuk memantau progres skor dan kelulusan passing grade.</p>
-            <button type="button" class="btn-primary sm" :disabled="starting" @click="startTryout">
-              Mulai Tryout Pertama
-            </button>
+            <div class="empty-actions">
+              <button type="button" class="btn-primary sm" :disabled="starting" @click="startTryout">
+                Mulai Tryout Pertama
+              </button>
+              <button type="button" class="btn-secondary sm" @click="startFullTour('user')">
+                <CircleHelp :size="14" :stroke-width="2" aria-hidden="true" />
+                <span>Mulai Tur Panduan</span>
+              </button>
+            </div>
           </div>
 
           <div v-else class="session-list">
@@ -389,7 +397,7 @@ onMounted(loadDashboard)
 
         <!-- Right: Passing Grade Progress + Quick Drill -->
         <div class="side-stack">
-          <section class="panel-card" aria-label="Target passing grade SKD">
+          <section class="panel-card" data-tour="dash-pg" aria-label="Target passing grade SKD">
             <div class="panel-head">
               <div>
                 <h3>{{ bestTryout ? 'Skor Terbaik per Subtes' : 'Target Passing Grade SKD' }}</h3>
@@ -430,7 +438,7 @@ onMounted(loadDashboard)
             </div>
           </section>
 
-          <section class="panel-card" aria-label="Latihan cepat per subtes">
+          <section class="panel-card" data-tour="dash-quick" aria-label="Latihan cepat per subtes">
             <div class="panel-head compact">
               <div>
                 <h3>Latihan Cepat</h3>
@@ -468,7 +476,7 @@ onMounted(loadDashboard)
 .home-dash {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 18px;
 }
 
 /* Header */
@@ -526,25 +534,23 @@ onMounted(loadDashboard)
   transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 
-.btn-primary.sm {
+.btn-primary.sm,
+.btn-secondary.sm {
   min-height: 36px;
   padding: 0 14px;
   font-size: 0.82rem;
 }
 
 .btn-primary {
-  border: 1px solid var(--accent);
-  background: var(--accent);
-  color: #ffffff;
-}
-
-[data-theme='dark'] .btn-primary {
-  color: #0b1120;
+  border: 1px solid var(--primary-border);
+  background: var(--primary);
+  color: var(--primary-contrast);
+  box-shadow: 0 6px 18px -10px rgba(37, 99, 235, 0.65);
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
+  background: var(--primary-hover);
+  border-color: var(--border-strong);
 }
 
 .btn-primary:disabled {
@@ -554,7 +560,9 @@ onMounted(loadDashboard)
 
 .btn-secondary {
   border: 1px solid var(--border);
-  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 86%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   color: var(--text);
 }
 
@@ -599,7 +607,9 @@ onMounted(loadDashboard)
   padding: 14px 18px;
   border-radius: var(--radius-md);
   border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));
-  background: var(--accent-soft);
+  background: color-mix(in srgb, var(--accent-soft) 88%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   flex-wrap: wrap;
 }
 
@@ -642,16 +652,18 @@ onMounted(loadDashboard)
   min-height: 34px;
   padding: 0 12px;
   border-radius: var(--radius-sm);
-  background: var(--accent);
-  color: #ffffff;
+  border: 1px solid var(--primary-border);
+  background: var(--primary);
+  color: var(--primary-contrast);
   font-size: 0.8rem;
   font-weight: 600;
   text-decoration: none;
   white-space: nowrap;
+  transition: background-color 150ms ease;
 }
 
-[data-theme='dark'] .active-cta {
-  color: #0b1120;
+.active-cta:hover {
+  background: var(--primary-hover);
 }
 
 /* KPI Grid */
@@ -668,7 +680,16 @@ onMounted(loadDashboard)
   padding: 18px 20px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
-  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 90%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: var(--card-shadow);
+  transition: border-color 160ms ease, transform 160ms ease;
+}
+
+.kpi-card:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
 }
 
 .kpi-head {
@@ -751,7 +772,10 @@ onMounted(loadDashboard)
   padding: 20px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
-  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 90%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: var(--card-shadow);
   min-width: 0;
 }
 
@@ -936,6 +960,14 @@ onMounted(loadDashboard)
   font-size: 0.82rem;
   color: var(--text-muted);
   line-height: 1.5;
+}
+
+.empty-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 /* Passing grade bars (solid flat colors) */
@@ -1128,7 +1160,6 @@ onMounted(loadDashboard)
 
 .skeleton-panel {
   min-height: 240px;
-  background: var(--surface);
 }
 
 @keyframes flatPulse {

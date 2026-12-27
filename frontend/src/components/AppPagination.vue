@@ -247,9 +247,9 @@ function onLimitChange(event: Event) {
 }
 
 .page-btn.active {
-  border-color: var(--accent);
+  border-color: var(--accent-border);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-light);
 }
 
 .page-btn:disabled {

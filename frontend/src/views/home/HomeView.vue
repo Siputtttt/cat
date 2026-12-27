@@ -5,6 +5,7 @@ import { api, type SKDConfig } from '../../lib/api'
 import { currentUser } from '../../lib/auth'
 import { APP_NAME } from '../../lib/brand'
 import BrandMark from '../../components/BrandMark.vue'
+import AmbientSmokeBg from '../../components/AmbientSmokeBg.vue'
 import { useScrollReveal } from '../../lib/useScrollReveal'
 
 const FALLBACK_CONFIG: SKDConfig = {
@@ -129,7 +130,7 @@ const PRINCIPLES = [
   },
 ]
 
-const { scrollProgress, scrollY } = useScrollReveal()
+const { scrollY } = useScrollReveal()
 
 const apiState = ref<'checking' | 'online' | 'offline'>('checking')
 const skdConfig = ref<SKDConfig>(FALLBACK_CONFIG)
@@ -218,6 +219,7 @@ function pgPct(pg: number, maxScore: number) {
 // Subtle scroll-linked transforms
 const tickerShift = computed(() => `translate3d(${-(scrollY.value * 0.18) % 600}px, 0, 0)`)
 const sheetParallax = computed(() => `translate3d(0, ${Math.min(34, scrollY.value * 0.055)}px, 0)`)
+const orbParallax = computed(() => `translate3d(0, ${Math.min(72, scrollY.value * 0.14)}px, 0)`)
 
 onMounted(async () => {
   const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -262,14 +264,16 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="editorial">
-    <div
-      class="scroll-hairline"
-      aria-hidden="true"
-      :style="{ transform: `scaleX(${scrollProgress})` }"
-    ></div>
+    <!-- Fixed Tectra-inspired blue ambient grid & glow -->
+    <div class="landing-ambient" aria-hidden="true">
+      <div class="landing-grid"></div>
+      <div class="landing-orb" :style="{ transform: orbParallax }"></div>
+    </div>
 
     <!-- HERO -->
-    <section class="hero wrap">
+    <section class="hero-band">
+      <AmbientSmokeBg variant="hero" />
+      <div class="hero wrap">
       <div class="hero-left">
         <p class="hero-kicker mono hero-in" :class="apiState">
           <span class="dot" aria-hidden="true"></span>
@@ -381,6 +385,7 @@ onBeforeUnmount(() => {
             <span><i class="lg-emp"></i>Kosong</span>
           </div>
         </div>
+      </div>
       </div>
     </section>
 
@@ -594,27 +599,48 @@ onBeforeUnmount(() => {
   background: var(--bg);
 }
 
-.mono {
-  font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+.landing-ambient {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
 }
 
-.scroll-hairline {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 2px;
-  background: var(--text);
-  transform-origin: left center;
-  z-index: 60;
-  pointer-events: none;
+.landing-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+  background-size: 64px 64px;
+  mask-image: radial-gradient(ellipse 80% 62% at 50% 20%, #000 32%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 80% 62% at 50% 20%, #000 32%, transparent 100%);
+}
+
+.landing-orb {
+  position: absolute;
+  top: -190px;
+  right: -120px;
+  width: 600px;
+  height: 600px;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--orb-color) 0%, transparent 68%);
+  filter: blur(95px);
+  will-change: transform;
+}
+
+.mono {
+  font-family: var(--font-mono);
 }
 
 .wrap {
+  position: relative;
+  z-index: 1;
   width: 100%;
-  max-width: 1180px;
+  max-width: 1120px;
   margin: 0 auto;
-  padding: 0 28px;
+  padding: 0 24px;
 }
 
 /* Scroll reveal */
@@ -653,12 +679,19 @@ onBeforeUnmount(() => {
 .swap-leave-to { opacity: 0; transform: translateY(-5px); }
 
 /* HERO */
+.hero-band {
+  position: relative;
+  overflow: hidden;
+}
+
 .hero {
+  position: relative;
+  z-index: 1;
   display: grid;
   grid-template-columns: 1.05fr 0.95fr;
   align-items: center;
-  gap: 56px;
-  padding-top: 64px;
+  gap: 52px;
+  padding-top: 60px;
   padding-bottom: 72px;
 }
 
@@ -738,13 +771,15 @@ onBeforeUnmount(() => {
 }
 
 .cta-solid {
-  padding: 0 24px;
-  background: var(--text);
-  color: var(--surface);
+  padding: 0 22px;
+  background: var(--primary);
+  color: var(--primary-contrast);
+  border: 1px solid var(--primary-border);
+  box-shadow: 0 8px 22px -10px rgba(37, 99, 235, 0.65);
 }
 
 .cta-solid:hover {
-  opacity: 0.9;
+  background: var(--primary-hover);
   transform: translateY(-1px);
 }
 
@@ -752,11 +787,12 @@ onBeforeUnmount(() => {
   padding: 0 20px;
   border: 1px solid var(--border);
   color: var(--text);
-  background: transparent;
+  background: color-mix(in srgb, var(--surface) 75%, transparent);
 }
 
 .cta-line:hover {
-  border-color: var(--text);
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
 }
 
 .cta-quiet {
@@ -802,13 +838,13 @@ onBeforeUnmount(() => {
 }
 
 .sheet {
-  border: 1px solid var(--text);
-  background: var(--surface);
-  border-radius: 4px;
-}
-
-[data-theme='dark'] .sheet {
-  border-color: var(--border);
+  border: 1px solid var(--accent-border);
+  background: color-mix(in srgb, var(--surface) 90%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-radius: 14px;
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
 }
 
 .sheet-bar {
@@ -976,9 +1012,12 @@ onBeforeUnmount(() => {
 
 /* SCROLL TICKER */
 .ticker {
+  position: relative;
+  z-index: 1;
   border-top: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
-  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  backdrop-filter: blur(8px);
   overflow: hidden;
   padding: 14px 0;
 }
@@ -1142,11 +1181,14 @@ onBeforeUnmount(() => {
 
 /* PASSING GRADE LEDGER */
 .ledger-band {
+  position: relative;
+  z-index: 1;
   scroll-margin-top: 84px;
-  border-top: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
-  padding: 88px 0;
+  border-top: 1px solid var(--accent-border);
+  border-bottom: 1px solid var(--accent-border);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  backdrop-filter: blur(10px);
+  padding: 84px 0;
 }
 
 .ledger-grid {
@@ -1228,7 +1270,7 @@ onBeforeUnmount(() => {
 
 .rail-wrap input[type='range'] {
   width: 100%;
-  accent-color: var(--text);
+  accent-color: var(--primary);
   cursor: pointer;
 }
 
@@ -1339,7 +1381,10 @@ onBeforeUnmount(() => {
 
 /* FOOTER */
 .foot {
+  position: relative;
+  z-index: 1;
   border-top: 1px solid var(--border);
+  background: var(--sidebar-bg);
   padding: 22px 0;
 }
 

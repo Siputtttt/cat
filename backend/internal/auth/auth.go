@@ -52,12 +52,13 @@ func IsSuperAdminRole(role string) bool {
 
 // User represents a safe, public-facing authenticated user object (no password hash).
 type User struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Email     string    `json:"email"`
-	RoleID    uint8     `json:"role_id"`
-	Role      string    `json:"role"`
-	CreatedAt time.Time `json:"created_at"`
+	ID                    string     `json:"id"`
+	Name                  string     `json:"name"`
+	Email                 string     `json:"email"`
+	RoleID                uint8      `json:"role_id"`
+	Role                  string     `json:"role"`
+	OnboardingCompletedAt *time.Time `json:"onboarding_completed_at"`
+	CreatedAt             time.Time  `json:"created_at"`
 }
 
 // HashPassword hashes a plaintext password using bcrypt.

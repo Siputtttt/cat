@@ -1,26 +1,56 @@
-:root {
-  /* Warm stone neutral surfaces — calm & low glare for long reading sessions */
-  --bg: #f5f5f3;
+:root,
+:root[data-theme='light'] {
+  /* Glacial-Blue Light Design Tokens — modern, crisp & balanced contrast */
+  --bg: #f3f7fc;
+  --bg-subtle: #e7eff8;
   --surface: #ffffff;
-  --surface-subtle: #fafaf8;
-  --surface-muted: #efefec;
-  --border: #e3e3de;
-  --border-strong: #cfcfc8;
-  --text: #1c1d1a;
-  --text-muted: #52554e;
-  --text-subtle: #62665e;
+  --surface-elevated: #ffffff;
+  --surface-subtle: #f6f9fd;
+  --surface-muted: #eaf1fa;
+  --surface-inset: #edf3fa;
+  --surface-hover: rgba(37, 99, 235, 0.075);
+  --sidebar-bg: #fafcff;
+  --topbar-bg: rgba(243, 247, 252, 0.84);
+  --overlay-bg: rgba(10, 22, 40, 0.44);
 
-  /* Calm deep emerald-teal primary accent */
-  --accent: #0f766e;
-  --accent-hover: #0d625c;
-  --accent-soft: #e7f4f2;
+  --border: rgba(10, 26, 52, 0.11);
+  --border-subtle: rgba(10, 26, 52, 0.065);
+  --border-strong: rgba(37, 99, 235, 0.38);
+
+  --text: #0a1628;
+  --text-secondary: #2c4361;
+  --text-muted: #4f6785;
+  --text-subtle: #6b829e;
+
+  /* Cobalt & Sky Blue primary palette */
+  --primary: #2563eb;
+  --primary-hover: #1d4ed8;
+  --primary-contrast: #f2f6ff;
+  --primary-border: rgba(37, 99, 235, 0.3);
+
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-bright: #0ea5e9;
+  --accent-light: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.1);
+  --accent-border: rgba(37, 99, 235, 0.28);
   --accent-contrast: #ffffff;
 
+  /* Ambient backdrop accents */
+  --grid-line: rgba(37, 99, 235, 0.065);
+  --orb-color: rgba(37, 99, 235, 0.11);
+
   /* Restrained semantic status colors */
-  --status-answered: #2b6cb0;
-  --status-flagged: #b45309;
-  --status-correct: #15803d;
-  --status-danger: #b91c1c;
+  --status-answered: #2563eb;
+  --status-flagged: #d97706;
+  --status-correct: #059669;
+  --status-danger: #e11d48;
+
+  /* Elevation */
+  --shadow-sm: 0 1px 3px rgba(10, 22, 40, 0.06), 0 1px 2px rgba(10, 22, 40, 0.04);
+  --shadow-md: 0 10px 26px -10px rgba(10, 22, 40, 0.14), 0 2px 6px rgba(10, 22, 40, 0.05);
+  --shadow-lg: 0 24px 52px -18px rgba(10, 22, 40, 0.22), 0 4px 12px rgba(10, 22, 40, 0.08);
+  --card-shadow: 0 1px 2px rgba(10, 22, 40, 0.04), 0 4px 16px -8px rgba(10, 22, 40, 0.06);
 
   --radius-sm: 8px;
   --radius-md: 12px;
@@ -29,29 +59,62 @@
   --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-heading: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  color-scheme: light;
 }
 
-[data-theme='dark'] {
-  /* Warm deep charcoal-pine — gentle contrast without harsh blue glare */
-  --bg: #111312;
-  --surface: #181b1a;
-  --surface-subtle: #1c201e;
-  --surface-muted: #242927;
-  --border: #2a302d;
-  --border-strong: #39423e;
-  --text: #f1f3f1;
-  --text-muted: #a1aba6;
-  --text-subtle: #828e88;
+:root[data-theme='dark'] {
+  /* Obsidian-Blue Dark Design Tokens — sleek deep navy with luminous sky accents */
+  --bg: #050911;
+  --bg-subtle: #0a1324;
+  --surface: #091120;
+  --surface-elevated: #0e192d;
+  --surface-subtle: #0c1526;
+  --surface-muted: #111e35;
+  --surface-inset: #060c18;
+  --surface-hover: rgba(37, 99, 235, 0.13);
+  --sidebar-bg: #070e1b;
+  --topbar-bg: rgba(5, 9, 17, 0.85);
+  --overlay-bg: rgba(2, 6, 14, 0.72);
 
-  /* Soft crisp teal accent */
-  --accent: #2dd4bf;
-  --accent-hover: #5eead4;
-  --accent-soft: #132e2b;
-  --accent-contrast: #0d1615;
+  --border: rgba(236, 242, 255, 0.1);
+  --border-subtle: rgba(236, 242, 255, 0.065);
+  --border-strong: rgba(56, 189, 248, 0.36);
+
+  --text: #f2f5ff;
+  --text-secondary: #cbd6e8;
+  --text-muted: #8ea2bd;
+  --text-subtle: #607694;
+
+  /* Cobalt CTA + luminous Sky accents for AAA text readability on dark surfaces */
+  --primary: #2563eb;
+  --primary-hover: #3b82f6;
+  --primary-contrast: #f2f6ff;
+  --primary-border: rgba(125, 211, 252, 0.24);
+
+  --accent: #38bdf8;
+  --accent-hover: #7dd3fc;
+  --accent-bright: #38bdf8;
+  --accent-light: #7dd3fc;
+  --accent-soft: rgba(37, 99, 235, 0.18);
+  --accent-border: rgba(56, 189, 248, 0.34);
+  --accent-contrast: #06101f;
+
+  /* Ambient backdrop accents */
+  --grid-line: rgba(37, 99, 235, 0.07);
+  --orb-color: rgba(37, 99, 235, 0.16);
 
   /* Balanced semantic colors for dark surfaces */
-  --status-answered: #60a5fa;
-  --status-flagged: #f5b942;
-  --status-correct: #4ade80;
-  --status-danger: #f87171;
+  --status-answered: #38bdf8;
+  --status-flagged: #fbbf24;
+  --status-correct: #34d399;
+  --status-danger: #fb7185;
+
+  /* Elevation */
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 12px 30px -8px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.28);
+  --shadow-lg: 0 24px 56px -14px rgba(0, 0, 0, 0.68);
+  --card-shadow: none;
+
+  color-scheme: dark;
 }

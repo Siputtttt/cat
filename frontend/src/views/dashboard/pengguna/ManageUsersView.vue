@@ -248,7 +248,7 @@ onMounted(() => fetchUsers(false))
         <p>Daftar langsung dari database MySQL untuk mengatur akun superadmin dan user peserta.</p>
       </div>
 
-      <div class="header-actions">
+      <div class="header-actions" data-tour="admin-users-add">
         <button
           type="button"
           class="secondary-btn with-icon"
@@ -546,17 +546,13 @@ onMounted(() => fetchUsers(false))
 }
 
 .primary-btn {
-  border: 1px solid var(--accent);
-  background: var(--accent);
-  color: #ffffff;
-}
-
-[data-theme='dark'] .primary-btn {
-  color: #0b1120;
+  border: 1px solid var(--primary-border);
+  background: var(--primary);
+  color: var(--primary-contrast);
 }
 
 .primary-btn:hover:not(:disabled) {
-  opacity: 0.92;
+  background: var(--primary-hover);
 }
 
 .primary-btn:disabled,
@@ -895,7 +891,8 @@ tbody tr:hover {
   position: fixed;
   inset: 0;
   z-index: 60;
-  background: rgba(15, 23, 42, 0.5);
+  background: var(--overlay-bg);
+  backdrop-filter: blur(6px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -905,11 +902,11 @@ tbody tr:hover {
 .modal-card {
   width: 100%;
   max-width: 460px;
-  background: var(--surface);
-  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   padding: 18px;
-  box-shadow: 0 18px 40px rgba(15, 23, 42, 0.16);
+  box-shadow: var(--shadow-lg);
 }
 
 .modal-head {

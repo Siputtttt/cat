@@ -284,16 +284,24 @@ func (s *MySQLStore) EnsurePrivilegedUser(ctx context.Context, name, email, pass
 
 func (s *MySQLStore) GetUserByEmail(ctx context.Context, email string) (UserRow, error) {
 	var u UserRow
+	var onboardingAt sql.NullTime
 	err := s.db.QueryRowContext(ctx, `
-		SELECT u.id, u.name, u.email, u.role_id, r.code, u.password_hash, u.created_at
+		SELECT u.id, u.name, u.email, u.role_id, r.code, u.password_hash, u.onboarding_completed_at, u.created_at
 		FROM users u
 		JOIN roles r ON r.id = u.role_id
 		WHERE u.email = ?
-	`, email).Scan(&u.ID, &u.Name, &u.Email, &u.RoleID, &u.Role, &u.PasswordHash, &u.CreatedAt)
+	`, email).Scan(&u.ID, &u.Name, &u.Email, &u.RoleID, &u.Role, &u.PasswordHash, &onboardingAt, &u.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return UserRow{}, ErrNotFound
 	}
-	return u, err
+	if err != nil {
+		return UserRow{}, err
+	}
+	if onboardingAt.Valid {
+		t := onboardingAt.Time
+		u.OnboardingCompletedAt = &t
+	}
+	return u, nil
 }
 
 func (s *MySQLStore) CreateAuthSession(ctx context.Context, tokenHash, userID string, expiresAt time.Time) error {
@@ -306,17 +314,54 @@ func (s *MySQLStore) CreateAuthSession(ctx context.Context, tokenHash, userID st
 
 func (s *MySQLStore) GetUserBySessionTokenHash(ctx context.Context, tokenHash string) (auth.User, error) {
 	var u auth.User
+	var onboardingAt sql.NullTime
 	err := s.db.QueryRowContext(ctx, `
-		SELECT u.id, u.name, u.email, u.role_id, r.code, u.created_at
+		SELECT u.id, u.name, u.email, u.role_id, r.code, u.onboarding_completed_at, u.created_at
 		FROM auth_sessions s
 		JOIN users u ON u.id = s.user_id
 		JOIN roles r ON r.id = u.role_id
 		WHERE s.token_hash = ? AND s.expires_at > NOW(3)
-	`, tokenHash).Scan(&u.ID, &u.Name, &u.Email, &u.RoleID, &u.Role, &u.CreatedAt)
+	`, tokenHash).Scan(&u.ID, &u.Name, &u.Email, &u.RoleID, &u.Role, &onboardingAt, &u.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return auth.User{}, ErrNotFound
 	}
-	return u, err
+	if err != nil {
+		return auth.User{}, err
+	}
+	if onboardingAt.Valid {
+		t := onboardingAt.Time
+		u.OnboardingCompletedAt = &t
+	}
+	return u, nil
+}
+
+// CompleteUserOnboarding idempotently records when the user finished or dismissed onboarding.
+func (s *MySQLStore) CompleteUserOnboarding(ctx context.Context, userID string) (time.Time, error) {
+	now := config.Now()
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE users
+		SET onboarding_completed_at = COALESCE(onboarding_completed_at, ?)
+		WHERE id = ?
+	`, now, userID)
+	if err != nil {
+		return time.Time{}, err
+	}
+	var completedAt sql.NullTime
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT onboarding_completed_at FROM users WHERE id = ?
+	`, userID).Scan(&completedAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return time.Time{}, ErrNotFound
+		}
+		return time.Time{}, err
+	}
+	if completedAt.Valid {
+		return completedAt.Time, nil
+	}
+	if rows, _ := res.RowsAffected(); rows == 0 {
+		return time.Time{}, ErrNotFound
+	}
+	return now, nil
 }
 
 func (s *MySQLStore) DeleteAuthSession(ctx context.Context, tokenHash string) error {
@@ -1075,7 +1120,7 @@ func (s *MySQLStore) SubmitSession(ctx context.Context, sessionID, userID string
 	return summary, err
 }
 
-func (s *MySQLStore) GetLeaderboard(ctx context.Context, mode, packageFilter string, limit int, currentUserID string) (LeaderboardResponse, error) {
+func (s *MySQLStore) GetLeaderboard(ctx context.Context, mode, packageFilter, categoryFilter string, limit int, currentUserID string) (LeaderboardResponse, error) {
 	if mode != domain.ModeTryoutSKD && mode != domain.ModePractice {
 		mode = domain.ModeTryoutSKD
 	}
@@ -1083,6 +1128,7 @@ func (s *MySQLStore) GetLeaderboard(ctx context.Context, mode, packageFilter str
 		limit = 20
 	}
 	packageFilter = strings.TrimSpace(packageFilter)
+	categoryFilter = strings.ToUpper(strings.TrimSpace(categoryFilter))
 
 	resp := LeaderboardResponse{
 		Mode:     mode,
@@ -1109,6 +1155,11 @@ func (s *MySQLStore) GetLeaderboard(ctx context.Context, mode, packageFilter str
 			v := packageFilter
 			resp.PackageID = &v
 		}
+	} else if mode == domain.ModePractice && domain.IsValidCategory(categoryFilter) {
+		conds = append(conds, "es.category_filter = ?")
+		args = append(args, categoryFilter)
+		v := categoryFilter
+		resp.Category = &v
 	}
 
 	// MySQL 8 window function ranks each user's single best finished attempt.
@@ -1198,7 +1249,7 @@ func (s *MySQLStore) listLeaderboardPackages(ctx context.Context) ([]Leaderboard
 		      AND es.status = 'finished'
 		      AND es.finished_at IS NOT NULL
 		WHERE qp.deleted_at IS NULL
-		  AND (cfg.active_package_id = qp.id OR es.id IS NOT NULL)
+		  AND (qp.is_active = 1 OR cfg.active_package_id = qp.id OR es.id IS NOT NULL)
 		GROUP BY qp.id, qp.title, cfg.active_package_id, qp.created_at
 		ORDER BY is_active_tryout DESC, qp.created_at DESC
 	`, defaultConfigCode)

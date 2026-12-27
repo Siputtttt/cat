@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { ArrowRight, Brain, HeartHandshake, Landmark, Play, Trophy, User } from '@lucide/vue'
 import {
@@ -11,6 +11,7 @@ import {
 } from '../../../lib/api'
 import { currentUser } from '../../../lib/auth'
 import { alertError } from '../../../lib/alert'
+import { currentTourStep } from '../../../lib/onboarding'
 
 const router = useRouter()
 const activeTab = ref<'latihan' | 'riwayat'>('latihan')
@@ -106,6 +107,19 @@ function formatDate(iso: string): string {
   })
 }
 
+watch(
+  currentTourStep,
+  (step) => {
+    if (
+      step &&
+      (step.id === 'latihan-tryout' || step.id === 'latihan-subtests' || step.id === 'latihan-bank')
+    ) {
+      activeTab.value = 'latihan'
+    }
+  },
+  { immediate: true },
+)
+
 onMounted(fetchPracticeData)
 </script>
 
@@ -124,7 +138,7 @@ onMounted(fetchPracticeData)
 
     <div v-if="errorMsg" class="alert" role="alert">{{ errorMsg }}</div>
 
-    <div class="tabs" role="tablist" aria-label="Menu latihan dan riwayat">
+    <div class="tabs" data-tour="practice-tabs" role="tablist" aria-label="Menu latihan dan riwayat">
       <button
         type="button"
         role="tab"
@@ -150,7 +164,7 @@ onMounted(fetchPracticeData)
 
     <div v-if="activeTab === 'latihan'" class="tab-panel" role="tabpanel">
       <div class="start-grid">
-      <article class="card primary-card">
+      <article class="card primary-card" data-tour="practice-tryout">
         <div class="card-top">
           <span class="tag">Rekomendasi · Masuk Papan Skor</span>
           <span class="meta-chip tabular-nums">SKD Lengkap</span>
@@ -172,7 +186,7 @@ onMounted(fetchPracticeData)
         </div>
       </article>
 
-      <article class="card">
+      <article class="card" data-tour="practice-subtests">
         <div class="card-top">
           <span class="tag muted">Latihan Fokus</span>
           <span class="meta-chip tabular-nums">10 soal · 15 mnt</span>
@@ -201,7 +215,7 @@ onMounted(fetchPracticeData)
       </article>
     </div>
 
-    <section class="bank-section">
+    <section class="bank-section" data-tour="practice-bank">
       <div class="section-head">
         <div>
           <div class="section-title-row">
@@ -443,9 +457,17 @@ onMounted(fetchPracticeData)
   flex-direction: column;
   gap: 10px;
   padding: 22px;
-  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
+  box-shadow: var(--card-shadow);
+  transition: border-color 160ms ease;
+}
+
+.card:hover {
+  border-color: var(--border-strong);
 }
 
 .primary-card {
@@ -515,18 +537,15 @@ onMounted(fetchPracticeData)
 }
 
 .btn-primary {
-  border: 1px solid var(--accent);
-  background: var(--accent);
-  color: #ffffff;
-}
-
-[data-theme='dark'] .btn-primary {
-  color: #0b1120;
+  border: 1px solid var(--primary-border);
+  background: var(--primary);
+  color: var(--primary-contrast);
+  box-shadow: 0 6px 18px -10px rgba(37, 99, 235, 0.65);
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
+  background: var(--primary-hover);
+  border-color: var(--border-strong);
 }
 
 .btn-primary:disabled {

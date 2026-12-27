@@ -24,6 +24,7 @@ function readCachedUser(): { user: User; fresh: boolean } | null {
       typeof parsed.user.id !== 'string' ||
       !parsed.user.role ||
       !VALID_ROLES.has(parsed.user.role) ||
+      !('onboarding_completed_at' in parsed.user) ||
       typeof parsed.cachedAt !== 'number'
     ) {
       localStorage.removeItem(USER_CACHE_KEY)
@@ -110,6 +111,14 @@ export function setViewMode(mode: ViewMode) {
   }
   storedViewMode.value = mode
   localStorage.setItem(VIEW_MODE_KEY, mode)
+}
+
+export function markOnboardingCompleted(completedAt: string) {
+  if (!currentUser.value) return
+  setCurrentUser({
+    ...currentUser.value,
+    onboarding_completed_at: completedAt,
+  })
 }
 
 export async function signOut() {

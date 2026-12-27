@@ -378,7 +378,7 @@ onMounted(() => {
 
       <!-- Main configuration surface -->
       <div class="panel">
-        <div class="panel-section">
+        <div class="panel-section" data-tour="settings-profile">
           <div class="section-head">
             <h3>Profil &amp; Durasi Ujian</h3>
             <p>Label formasi tampil di halaman beranda dan durasi menjadi batas waktu sesi tryout SKD penuh.</p>
@@ -451,7 +451,7 @@ onMounted(() => {
 
         <div class="divider"></div>
 
-        <div class="panel-section">
+        <div class="panel-section" data-tour="settings-subtests">
           <div class="section-head">
             <h3>Komposisi Soal &amp; Passing Grade</h3>
             <p>Peserta dinyatakan lulus SKD hanya jika ketiga subtes mencapai atau melampaui ambang batasnya.</p>
@@ -921,14 +921,14 @@ onMounted(() => {
 }
 
 .primary-btn {
-  background: var(--accent);
-  color: var(--accent-contrast);
-  border: 1px solid var(--accent);
+  background: var(--primary);
+  color: var(--primary-contrast);
+  border: 1px solid var(--primary-border);
 }
 
 .primary-btn:hover:not(:disabled) {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
+  background: var(--primary-hover);
+  border-color: var(--border-strong);
 }
 
 .secondary-btn {

@@ -285,7 +285,7 @@ onMounted(() => fetchActivity(false))
       </div>
 
       <section class="panel-card">
-        <div class="toolbar">
+        <div class="toolbar" data-tour="admin-act-toolbar">
           <div class="tabs" role="tablist" aria-label="Kategori log aktivitas">
             <button
               type="button"
@@ -739,15 +739,11 @@ onMounted(() => fetchActivity(false))
 }
 
 .tab-btn.active {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #ffffff;
+  background: var(--primary);
+  border-color: var(--primary-border);
+  color: var(--primary-contrast);
   font-weight: 600;
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 28%, transparent);
-}
-
-[data-theme='dark'] .tab-btn.active {
-  color: #0b1120;
+  box-shadow: 0 4px 12px -4px rgba(37, 99, 235, 0.5);
 }
 
 .tab-count {
@@ -766,13 +762,8 @@ onMounted(() => fetchActivity(false))
 }
 
 .tab-btn.active .tab-count {
-  background: rgba(255, 255, 255, 0.24);
-  color: #ffffff;
-}
-
-[data-theme='dark'] .tab-btn.active .tab-count {
-  background: rgba(11, 17, 32, 0.18);
-  color: #0b1120;
+  background: rgba(255, 255, 255, 0.22);
+  color: var(--primary-contrast);
 }
 
 .controls {

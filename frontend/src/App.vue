@@ -1,17 +1,20 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
+import { ArrowRight, LayoutDashboard, Menu, X } from '@lucide/vue'
 import { currentUser, loadCurrentUser, signOut } from './lib/auth'
 import { confirmAction, toastInfo } from './lib/alert'
 import { APP_NAME } from './lib/brand'
 import BrandMark from './components/BrandMark.vue'
 import DashboardLayout from './components/DashboardLayout.vue'
+import ThemeToggle from './components/ThemeToggle.vue'
 
 const route = useRoute()
 const router = useRouter()
-const theme = ref<'light' | 'dark'>('light')
 const scrolled = ref(false)
+const scrollProgress = ref(0)
 const activeSection = ref<string>('')
+const mobileMenuOpen = ref(false)
 
 const LANDING_SECTIONS = [
   { id: 'struktur', label: 'Struktur' },
@@ -29,16 +32,6 @@ const layout = computed(() => {
 
 const isLanding = computed(() => route.name === 'home')
 
-function applyTheme(next: 'light' | 'dark') {
-  theme.value = next
-  document.documentElement.setAttribute('data-theme', next)
-  localStorage.setItem('tes-casn-theme', next)
-}
-
-function toggleTheme() {
-  applyTheme(theme.value === 'light' ? 'dark' : 'light')
-}
-
 async function handleLogout() {
   const ok = await confirmAction({
     title: 'Keluar dari akun?',
@@ -48,6 +41,7 @@ async function handleLogout() {
     icon: 'question',
   })
   if (!ok) return
+  mobileMenuOpen.value = false
   await signOut()
   toastInfo('Berhasil keluar', 'Sampai jumpa di sesi latihan berikutnya.')
   router.push('/')
@@ -60,26 +54,27 @@ function updateScrollSpy() {
   const y = window.scrollY || 0
   scrolled.value = y > 16
 
+  const doc = document.documentElement
+  const scrollable = Math.max(1, doc.scrollHeight - window.innerHeight)
+  scrollProgress.value = Math.min(1, Math.max(0, y / scrollable))
+
   if (!isLanding.value) {
     activeSection.value = ''
     return
   }
 
-  // Probe line sits roughly a third down the viewport so switching feels natural.
   const probeY = y + window.innerHeight * 0.34
   let current = ''
 
   for (const sec of LANDING_SECTIONS) {
     const el = document.getElementById(sec.id)
     if (!el) continue
-    const top = el.offsetTop
-    if (probeY >= top) {
+    if (probeY >= el.offsetTop) {
       current = sec.id
     }
   }
 
-  // Keep last section active when scrolled to the very bottom.
-  const nearBottom = y + window.innerHeight >= document.documentElement.scrollHeight - 80
+  const nearBottom = y + window.innerHeight >= doc.scrollHeight - 80
   if (nearBottom && current) {
     const lastEl = document.getElementById('alur')
     if (lastEl && probeY >= lastEl.offsetTop - 160) {
@@ -96,7 +91,21 @@ function onScroll() {
   }
 }
 
+function onKeyDown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && mobileMenuOpen.value) {
+    mobileMenuOpen.value = false
+  }
+}
+
+function onResize() {
+  if (window.innerWidth > 820 && mobileMenuOpen.value) {
+    mobileMenuOpen.value = false
+  }
+  onScroll()
+}
+
 async function scrollToSection(id: string) {
+  mobileMenuOpen.value = false
   if (!isLanding.value) {
     await router.push('/')
     await nextTick()
@@ -116,8 +125,9 @@ async function scrollToSection(id: string) {
 }
 
 watch(
-  () => route.name,
+  () => route.fullPath,
   async () => {
+    mobileMenuOpen.value = false
     await nextTick()
     updateScrollSpy()
   },
@@ -125,21 +135,16 @@ watch(
 
 onMounted(() => {
   loadCurrentUser()
-  const saved = localStorage.getItem('tes-casn-theme')
-  if (saved === 'light' || saved === 'dark') {
-    applyTheme(saved)
-  } else {
-    const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches
-    applyTheme(prefersDark ? 'dark' : 'light')
-  }
   updateScrollSpy()
   window.addEventListener('scroll', onScroll, { passive: true })
-  window.addEventListener('resize', onScroll, { passive: true })
+  window.addEventListener('resize', onResize, { passive: true })
+  document.addEventListener('keydown', onKeyDown)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('scroll', onScroll)
-  window.removeEventListener('resize', onScroll)
+  window.removeEventListener('resize', onResize)
+  document.removeEventListener('keydown', onKeyDown)
   if (scrollRaf) window.cancelAnimationFrame(scrollRaf)
 })
 </script>
@@ -147,94 +152,120 @@ onBeforeUnmount(() => {
 <template>
   <RouterView v-if="layout === 'focus' || layout === 'auth'" />
 
-  <DashboardLayout v-else-if="layout === 'dashboard'" :theme="theme" @toggle-theme="toggleTheme">
+  <DashboardLayout v-else-if="layout === 'dashboard'">
     <RouterView />
   </DashboardLayout>
 
   <div v-else class="shell">
-    <div class="topbar-wrap">
-      <header class="topbar" :class="{ scrolled }">
-        <div class="topbar-inner">
-          <RouterLink to="/" class="brand">
-            <BrandMark :size="28" />
-            <span class="brand-text">{{ APP_NAME }}</span>
+    <header class="navbar" :class="{ scrolled }">
+      <div
+        class="scroll-progress"
+        :style="{ transform: `scaleX(${scrollProgress})` }"
+        aria-hidden="true"
+      ></div>
+
+      <div class="container nav-inner">
+        <RouterLink to="/" class="brand" @click="mobileMenuOpen = false">
+          <BrandMark :size="27" />
+          <span class="brand-text">{{ APP_NAME }}</span>
+          <span class="brand-chip hide-sm">CAT SKD</span>
+        </RouterLink>
+
+        <nav class="nav-links" aria-label="Navigasi utama">
+          <RouterLink v-if="!isLanding" to="/" class="nav-link">
+            Beranda
           </RouterLink>
+          <a
+            v-for="sec in LANDING_SECTIONS"
+            :key="sec.id"
+            :href="`/#${sec.id}`"
+            class="nav-link"
+            :class="{ 'is-active': isLanding && activeSection === sec.id }"
+            :aria-current="isLanding && activeSection === sec.id ? 'true' : undefined"
+            @click.prevent="scrollToSection(sec.id)"
+          >
+            {{ sec.label }}
+          </a>
+          <RouterLink
+            to="/leaderboard"
+            class="nav-link"
+            :class="{ 'is-active': route.name === 'leaderboard' }"
+            :aria-current="route.name === 'leaderboard' ? 'page' : undefined"
+          >
+            Adu Skor
+          </RouterLink>
+        </nav>
 
-          <nav class="nav-group" aria-label="Navigasi utama">
-            <RouterLink
-              v-if="!isLanding"
-              to="/"
-              class="nav-link"
-              :class="{ 'is-active': false }"
-            >
-              Beranda
-            </RouterLink>
-            <a
-              v-for="sec in LANDING_SECTIONS"
-              :key="sec.id"
-              :href="`/#${sec.id}`"
-              class="nav-link hide-mobile"
-              :class="{ 'is-active': isLanding && activeSection === sec.id }"
-              :aria-current="isLanding && activeSection === sec.id ? 'true' : undefined"
-              @click.prevent="scrollToSection(sec.id)"
-            >
-              <span v-if="isLanding && activeSection === sec.id" class="active-dot" aria-hidden="true"></span>
-              {{ sec.label }}
-            </a>
-            <RouterLink
-              to="/leaderboard"
-              class="nav-link"
-              :class="{ 'is-active': route.name === 'leaderboard' }"
-              :aria-current="route.name === 'leaderboard' ? 'page' : undefined"
-            >
-              <span v-if="route.name === 'leaderboard'" class="active-dot" aria-hidden="true"></span>
-              Adu Skor
-            </RouterLink>
-          </nav>
+        <div class="nav-actions">
+          <ThemeToggle compact />
 
-          <div class="topbar-actions">
+          <template v-if="currentUser">
+            <RouterLink to="/dashboard" class="nav-cta">
+              <LayoutDashboard :size="14" :stroke-width="2" aria-hidden="true" />
+              <span>Dashboard</span>
+            </RouterLink>
+            <button type="button" class="nav-ghost hide-mobile" @click="handleLogout">
+              Keluar
+            </button>
+          </template>
+          <template v-else>
+            <RouterLink to="/login" class="nav-ghost hide-xs">Masuk</RouterLink>
+            <RouterLink to="/register" class="nav-cta">
+              <span class="cta-full">Daftar Gratis</span>
+              <span class="cta-short">Daftar</span>
+              <ArrowRight :size="14" :stroke-width="2.2" class="cta-arrow" aria-hidden="true" />
+            </RouterLink>
+          </template>
+
+          <button
+            type="button"
+            class="mobile-toggle"
+            :aria-label="mobileMenuOpen ? 'Tutup menu' : 'Buka menu'"
+            :aria-expanded="mobileMenuOpen"
+            @click="mobileMenuOpen = !mobileMenuOpen"
+          >
+            <X v-if="mobileMenuOpen" :size="19" aria-hidden="true" />
+            <Menu v-else :size="19" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      <transition name="menu-drop">
+        <div v-if="mobileMenuOpen" class="mobile-menu">
+          <RouterLink v-if="!isLanding" to="/" @click="mobileMenuOpen = false">Beranda</RouterLink>
+          <a
+            v-for="sec in LANDING_SECTIONS"
+            :key="sec.id"
+            :href="`/#${sec.id}`"
+            @click.prevent="scrollToSection(sec.id)"
+          >
+            {{ sec.label }}
+          </a>
+          <RouterLink to="/leaderboard" @click="mobileMenuOpen = false">Adu Skor</RouterLink>
+
+          <div class="mobile-menu-cta">
             <template v-if="currentUser">
-              <RouterLink to="/dashboard" class="nav-cta">
-                Dashboard
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M5 12h14M13 6l6 6-6 6" />
-                </svg>
+              <RouterLink to="/dashboard" class="nav-cta full" @click="mobileMenuOpen = false">
+                Buka Dashboard
+                <ArrowRight :size="14" aria-hidden="true" />
               </RouterLink>
-              <button type="button" class="nav-btn hide-mobile" @click="handleLogout">Keluar</button>
+              <button type="button" class="nav-ghost full" @click="handleLogout">Keluar</button>
             </template>
             <template v-else>
-              <RouterLink to="/login" class="action-login">Masuk</RouterLink>
-              <RouterLink to="/register" class="nav-cta">
+              <RouterLink to="/login" class="nav-ghost full" @click="mobileMenuOpen = false">
+                Masuk
+              </RouterLink>
+              <RouterLink to="/register" class="nav-cta full" @click="mobileMenuOpen = false">
                 Daftar Gratis
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M5 12h14M13 6l6 6-6 6" />
-                </svg>
+                <ArrowRight :size="14" aria-hidden="true" />
               </RouterLink>
             </template>
-
-            <span class="divider hide-mobile" aria-hidden="true"></span>
-
-            <button
-              type="button"
-              class="theme-btn"
-              :aria-label="theme === 'light' ? 'Aktifkan mode gelap' : 'Aktifkan mode terang'"
-              :title="theme === 'light' ? 'Mode gelap' : 'Mode terang'"
-              @click="toggleTheme"
-            >
-              <svg v-if="theme === 'light'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z" />
-              </svg>
-              <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="5" />
-                <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42" />
-              </svg>
-            </button>
           </div>
         </div>
-      </header>
-    </div>
+      </transition>
+    </header>
 
-    <main :class="isLanding ? '' : 'container'">
+    <main :class="isLanding ? 'public-main' : 'public-main container'">
       <RouterView />
     </main>
   </div>
@@ -243,274 +274,260 @@ onBeforeUnmount(() => {
 <style scoped>
 .shell {
   min-height: 100vh;
+  min-height: 100dvh;
+  background: var(--bg);
 }
 
-.topbar-wrap {
+.navbar {
   position: sticky;
   top: 0;
-  z-index: 30;
-  display: flex;
-  justify-content: center;
-  padding: 16px 20px 0;
-  pointer-events: none;
+  z-index: 50;
+  background: var(--topbar-bg);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-bottom: 1px solid var(--border-subtle);
+  transition: background-color 220ms ease, border-color 220ms ease;
 }
 
-.topbar {
-  pointer-events: auto;
-  width: fit-content;
-  max-width: min(100%, 960px);
-  border: 1px solid color-mix(in srgb, var(--text) 10%, var(--border));
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--surface) 82%, transparent);
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
-  box-shadow:
-    0 12px 32px -18px rgba(15, 23, 42, 0.2),
-    inset 0 1px 0 rgba(255, 255, 255, 0.45);
-  transition: border-color 200ms ease, background-color 200ms ease, box-shadow 200ms ease;
+.navbar.scrolled {
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  border-bottom-color: var(--accent-border);
 }
 
-[data-theme='dark'] .topbar {
-  background: color-mix(in srgb, var(--surface) 80%, transparent);
-  box-shadow:
-    0 14px 36px -18px rgba(0, 0, 0, 0.7),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+.scroll-progress {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  transform-origin: left center;
+  background: var(--accent-bright);
 }
 
-.topbar.scrolled {
-  border-color: color-mix(in srgb, var(--text) 18%, var(--border));
-  background: color-mix(in srgb, var(--surface) 93%, transparent);
-  box-shadow:
-    0 16px 40px -18px rgba(15, 23, 42, 0.28),
-    inset 0 1px 0 rgba(255, 255, 255, 0.5);
-}
-
-[data-theme='dark'] .topbar.scrolled {
-  box-shadow:
-    0 18px 42px -16px rgba(0, 0, 0, 0.8),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
-}
-
-.topbar-inner {
+.nav-inner {
+  height: 56px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 18px;
-  min-height: 58px;
-  padding: 6px 8px 6px 14px;
+  gap: 16px;
 }
 
 .brand {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-weight: 800;
-  font-size: 0.98rem;
-  letter-spacing: -0.025em;
-  color: var(--text);
   text-decoration: none;
   white-space: nowrap;
-  padding-right: 4px;
 }
 
-/* Inner pill tray for section links */
-.nav-group {
+.brand-text {
+  font-family: var(--font-heading);
+  font-weight: 800;
+  font-size: 1rem;
+  letter-spacing: -0.025em;
+  color: var(--text);
+}
+
+.brand-chip {
+  font-size: 0.65rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent-light);
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+}
+
+.nav-links {
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 4px;
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--surface-muted) 80%, transparent);
-  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  gap: 22px;
 }
 
 .nav-link {
   position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 14px;
+  padding: 4px 0;
   font-size: 0.84rem;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--text-muted);
   text-decoration: none;
-  border-radius: var(--radius-pill);
-  transition: color 180ms ease, background-color 180ms ease, box-shadow 180ms ease;
   white-space: nowrap;
+  transition: color 160ms ease;
 }
 
-.nav-link:hover {
-  color: var(--text);
+.nav-link::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -2px;
+  height: 1.5px;
+  background: linear-gradient(90deg, var(--primary), var(--accent-bright));
+  transform: scaleX(0);
+  transform-origin: center;
+  transition: transform 200ms ease;
 }
 
+.nav-link:hover,
 .nav-link.is-active {
   color: var(--text);
-  font-weight: 600;
-  background: var(--surface);
-  box-shadow: 0 2px 8px -3px rgba(15, 23, 42, 0.16);
 }
 
-[data-theme='dark'] .nav-link.is-active {
-  box-shadow: 0 2px 10px -2px rgba(0, 0, 0, 0.5);
+.nav-link:hover::after,
+.nav-link.is-active::after {
+  transform: scaleX(1);
 }
 
-.active-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  flex-shrink: 0;
-  animation: dotPop 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-@keyframes dotPop {
-  from {
-    transform: scale(0);
-    opacity: 0;
-  }
-  to {
-    transform: scale(1);
-    opacity: 1;
-  }
-}
-
-/* Right cluster */
-.topbar-actions {
+.nav-actions {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 
-.action-login {
-  padding: 7px 12px;
-  font-size: 0.85rem;
+.nav-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: 0.82rem;
   font-weight: 600;
   color: var(--text-muted);
   text-decoration: none;
-  border-radius: var(--radius-pill);
-  transition: color 150ms ease, background-color 150ms ease;
   white-space: nowrap;
+  transition: background-color 150ms ease, color 150ms ease;
 }
 
-.action-login:hover {
+.nav-ghost:hover {
+  background: var(--surface-hover);
   color: var(--text);
-  background: var(--surface-muted);
 }
 
 .nav-cta {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  min-height: 38px;
-  padding: 0 16px;
-  font-size: 0.84rem;
+  min-height: 34px;
+  padding: 0 13px;
+  border-radius: 8px;
+  border: 1px solid var(--primary-border);
+  background: var(--primary);
+  color: var(--primary-contrast);
+  font-size: 0.82rem;
   font-weight: 600;
-  color: var(--surface);
-  background: var(--text);
-  border-radius: var(--radius-pill);
   text-decoration: none;
-  transition: opacity 150ms ease, transform 150ms ease;
   white-space: nowrap;
+  box-shadow: 0 6px 18px -10px rgba(37, 99, 235, 0.65);
+  transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease;
 }
 
 .nav-cta:hover {
-  opacity: 0.9;
+  background: var(--primary-hover);
   transform: translateY(-1px);
 }
 
-.nav-btn {
-  min-height: 36px;
-  padding: 0 12px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 0.82rem;
-  font-weight: 500;
-  transition: background-color 150ms ease, color 150ms ease;
-  white-space: nowrap;
+.nav-cta.full,
+.nav-ghost.full {
+  width: 100%;
+  min-height: 40px;
 }
 
-.nav-btn:hover {
-  background: var(--surface-muted);
-  color: var(--text);
+.cta-short {
+  display: none;
 }
 
-.divider {
-  width: 1px;
-  height: 22px;
-  background: var(--border);
-  margin: 0 2px;
-}
-
-.theme-btn {
-  width: 36px;
-  height: 36px;
-  display: inline-flex;
+.mobile-toggle {
+  display: none;
   align-items: center;
   justify-content: center;
-  border-radius: 50%;
-  border: 1px solid var(--border);
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid var(--accent-border);
   background: var(--surface);
-  color: var(--text-muted);
-  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
-  flex-shrink: 0;
+  color: var(--text);
 }
 
-.theme-btn:hover {
-  background: var(--surface-muted);
-  color: var(--text);
-  border-color: color-mix(in srgb, var(--text) 20%, var(--border));
+.mobile-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 20px 18px;
+  background: var(--surface-elevated);
+  border-bottom: 1px solid var(--accent-border);
+  box-shadow: var(--shadow-md);
+}
+
+.mobile-menu > a {
+  padding: 11px 4px;
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+  font-weight: 600;
+  text-decoration: none;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.mobile-menu-cta {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+}
+
+.menu-drop-enter-active,
+.menu-drop-leave-active {
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+
+.menu-drop-enter-from,
+.menu-drop-leave-to {
+  opacity: 0;
+  transform: translateY(-8px);
+}
+
+.public-main {
+  position: relative;
+  z-index: 1;
 }
 
 @media (max-width: 820px) {
+  .nav-links,
   .hide-mobile {
     display: none;
   }
 
-  .topbar-wrap {
-    padding: 12px 12px 0;
+  .mobile-toggle {
+    display: inline-flex;
   }
+}
 
-  .topbar {
-    width: 100%;
-  }
-
-  .topbar-inner {
-    min-height: 52px;
+@media (max-width: 640px) {
+  .nav-inner {
+    height: 52px;
     gap: 8px;
-    padding: 6px 6px 6px 10px;
   }
 
-  .brand-text {
+  .hide-sm,
+  .hide-xs {
+    display: none;
+  }
+}
+
+@media (max-width: 420px) {
+  .cta-full,
+  .cta-arrow {
     display: none;
   }
 
-  .nav-group {
-    padding: 3px;
-    background: transparent;
-    border-color: transparent;
-  }
-
-  .nav-link,
-  .action-login {
-    font-size: 0.8rem;
-    padding: 6px 10px;
-  }
-
-  .nav-cta {
-    min-height: 34px;
-    padding: 0 12px;
-    font-size: 0.8rem;
-  }
-
-  .nav-cta svg {
-    display: none;
-  }
-
-  .theme-btn {
-    width: 34px;
-    height: 34px;
+  .cta-short {
+    display: inline;
   }
 }
 </style>

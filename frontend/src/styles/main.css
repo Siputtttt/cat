@@ -4,6 +4,25 @@
   box-sizing: border-box;
 }
 
+/* Smooth theme transition applied briefly during manual toggle */
+html.theme-transitioning,
+html.theme-transitioning *,
+html.theme-transitioning *::before,
+html.theme-transitioning *::after {
+  transition:
+    background-color 0.26s ease,
+    border-color 0.26s ease,
+    color 0.22s ease,
+    box-shadow 0.26s ease !important;
+}
+
+html {
+  scroll-behavior: smooth;
+  background-color: var(--bg);
+  overflow-x: clip;
+  -webkit-text-size-adjust: 100%;
+}
+
 html,
 body {
   margin: 0;
@@ -11,12 +30,13 @@ body {
   background-color: var(--bg);
   color: var(--text);
   font-family: var(--font-sans);
-  font-size: 15px;
+  font-size: 14.5px;
   font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
-  line-height: 1.6;
+  line-height: 1.58;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  overflow-x: clip;
 }
 
 h1,
@@ -24,7 +44,8 @@ h2,
 h3,
 h4 {
   font-family: var(--font-heading);
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
+  color: var(--text);
 }
 
 .icon-spin {
@@ -53,8 +74,11 @@ button {
 }
 
 button:focus-visible,
-a:focus-visible {
-  outline: 2px solid var(--accent);
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--accent-bright);
   outline-offset: 2px;
 }
 
@@ -64,24 +88,32 @@ a:focus-visible {
 
 .container {
   width: 100%;
-  max-width: 960px;
+  max-width: 1120px;
   margin: 0 auto;
   padding: 0 20px;
 }
 
-/* SweetAlert2 theme overrides (matches light/dark design tokens) */
+/* Subtle shared polish for cards inside dashboard shell */
+.dash-shell .panel-card,
+.dash-shell .kpi-card,
+.dash-shell .card {
+  box-shadow: var(--card-shadow);
+}
+
+/* SweetAlert2 theme overrides (Obsidian-Blue & Glacial-Blue tokens) */
 .pg-swal-popup {
-  background: var(--surface) !important;
+  background: var(--surface-elevated) !important;
   color: var(--text) !important;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md) !important;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg) !important;
   font-family: var(--font-sans) !important;
   padding: 24px !important;
-  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.16) !important;
+  box-shadow: var(--shadow-lg) !important;
 }
 
 .pg-swal-title {
   color: var(--text) !important;
+  font-family: var(--font-heading) !important;
   font-size: 1.08rem !important;
   font-weight: 700 !important;
   letter-spacing: -0.015em;
@@ -101,29 +133,29 @@ a:focus-visible {
 }
 
 .pg-swal-btn {
-  min-height: 40px;
+  min-height: 38px;
   padding: 0 16px;
   border-radius: var(--radius-sm);
   font-family: var(--font-sans);
   font-size: 0.84rem;
   font-weight: 600;
   cursor: pointer;
-  transition: opacity 150ms ease, background-color 150ms ease;
+  transition: opacity 150ms ease, background-color 150ms ease, border-color 150ms ease;
 }
 
 .pg-swal-btn:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--accent-bright);
   outline-offset: 2px;
 }
 
 .pg-swal-confirm {
-  border: 1px solid var(--accent);
-  background: var(--accent);
-  color: var(--accent-contrast);
+  border: 1px solid var(--primary-border);
+  background: var(--primary);
+  color: var(--primary-contrast);
 }
 
 .pg-swal-confirm:hover {
-  opacity: 0.92;
+  background: var(--primary-hover);
 }
 
 .pg-swal-danger {
@@ -138,21 +170,22 @@ a:focus-visible {
 
 .pg-swal-cancel {
   border: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--surface-inset);
   color: var(--text);
 }
 
 .pg-swal-cancel:hover {
   background: var(--surface-muted);
+  border-color: var(--border-strong);
 }
 
 .pg-swal-toast {
-  background: var(--surface) !important;
+  background: var(--surface-elevated) !important;
   color: var(--text) !important;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm) !important;
   font-family: var(--font-sans) !important;
-  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.12) !important;
+  box-shadow: var(--shadow-md) !important;
 }
 
 .pg-swal-toast-title {
@@ -167,5 +200,5 @@ a:focus-visible {
 }
 
 .swal2-timer-progress-bar {
-  background: var(--accent) !important;
+  background: var(--primary) !important;
 }

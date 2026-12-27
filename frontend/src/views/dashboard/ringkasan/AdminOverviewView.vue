@@ -146,7 +146,7 @@ onMounted(() => fetchOverview(false))
         </p>
       </div>
 
-      <div class="header-actions">
+      <div class="header-actions" data-tour="admin-ov-controls">
         <div class="range-group" role="group" aria-label="Rentang waktu trafik">
           <button
             v-for="opt in RANGE_OPTIONS"
@@ -187,7 +187,7 @@ onMounted(() => fetchOverview(false))
     </div>
 
     <template v-else-if="overview">
-      <nav class="overview-tabs" role="tablist" aria-label="Bagian ringkasan admin">
+      <nav class="overview-tabs" data-tour="admin-ov-tabs" role="tablist" aria-label="Bagian ringkasan admin">
         <button
           v-for="(tab, idx) in tabs"
           :id="`overview-tab-${tab.id}`"
@@ -319,13 +319,9 @@ onMounted(() => fetchOverview(false))
 
 .range-btn.active {
   background: var(--surface);
-  border-color: var(--border);
-  color: var(--accent);
-  box-shadow: 0 1px 2px rgba(28, 29, 26, 0.06);
-}
-
-[data-theme='dark'] .range-btn.active {
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  border-color: var(--accent-border);
+  color: var(--accent-light);
+  box-shadow: var(--shadow-sm);
 }
 
 .refresh-btn {
@@ -396,14 +392,10 @@ onMounted(() => fetchOverview(false))
 
 .tab-btn.active {
   background: var(--surface);
-  border-color: var(--border);
+  border-color: var(--accent-border);
   color: var(--text);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(28, 29, 26, 0.06);
-}
-
-[data-theme='dark'] .tab-btn.active {
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-sm);
 }
 
 .tab-icon {

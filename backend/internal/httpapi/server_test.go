@@ -29,8 +29,9 @@ type fakeStore struct {
 	sessionsByTok map[string]auth.User
 	activeDetail  store.SessionDetail
 	saveErr       error
-	leaderboard   store.LeaderboardResponse
+	leaderboard      store.LeaderboardResponse
 	lastLBPkg        string
+	lastLBCategory   string
 	lastAdminRng     string
 	lastCreateParams store.CreateSessionParams
 	questions        map[string]store.AdminQuestionEntry
@@ -147,7 +148,15 @@ func (f *fakeStore) GetUserByEmail(_ context.Context, email string) (store.UserR
 func (f *fakeStore) CreateAuthSession(_ context.Context, tokenHash, userID string, _ time.Time) error {
 	for _, u := range f.usersByEmail {
 		if u.ID == userID {
-			f.sessionsByTok[tokenHash] = auth.User{ID: u.ID, Name: u.Name, Email: u.Email, RoleID: u.RoleID, Role: u.Role, CreatedAt: u.CreatedAt}
+			f.sessionsByTok[tokenHash] = auth.User{
+				ID:                    u.ID,
+				Name:                  u.Name,
+				Email:                 u.Email,
+				RoleID:                u.RoleID,
+				Role:                  u.Role,
+				OnboardingCompletedAt: u.OnboardingCompletedAt,
+				CreatedAt:             u.CreatedAt,
+			}
 			return nil
 		}
 	}
@@ -166,6 +175,43 @@ func (f *fakeStore) GetUserBySessionTokenHash(_ context.Context, tokenHash strin
 func (f *fakeStore) DeleteAuthSession(_ context.Context, tokenHash string) error {
 	delete(f.sessionsByTok, tokenHash)
 	return nil
+}
+
+func (f *fakeStore) CompleteUserOnboarding(_ context.Context, userID string) (time.Time, error) {
+	now := config.Now()
+	var completed time.Time
+	found := false
+	for email, u := range f.usersByEmail {
+		if u.ID == userID {
+			if u.OnboardingCompletedAt == nil {
+				t := now
+				u.OnboardingCompletedAt = &t
+				f.usersByEmail[email] = u
+			}
+			completed = *u.OnboardingCompletedAt
+			found = true
+		}
+	}
+	for tok, u := range f.sessionsByTok {
+		if u.ID == userID {
+			if !found {
+				if u.OnboardingCompletedAt == nil {
+					t := now
+					u.OnboardingCompletedAt = &t
+				}
+				completed = *u.OnboardingCompletedAt
+				found = true
+			} else {
+				t := completed
+				u.OnboardingCompletedAt = &t
+			}
+			f.sessionsByTok[tok] = u
+		}
+	}
+	if !found {
+		return time.Time{}, store.ErrNotFound
+	}
+	return completed, nil
 }
 
 func (f *fakeStore) CreateExamSession(_ context.Context, p store.CreateSessionParams) (store.SessionSummary, error) {
@@ -234,8 +280,9 @@ func (f *fakeStore) SubmitSession(context.Context, string, string) (store.Sessio
 	return s, nil
 }
 
-func (f *fakeStore) GetLeaderboard(_ context.Context, _ string, packageFilter string, _ int, _ string) (store.LeaderboardResponse, error) {
+func (f *fakeStore) GetLeaderboard(_ context.Context, _ string, packageFilter, categoryFilter string, _ int, _ string) (store.LeaderboardResponse, error) {
 	f.lastLBPkg = packageFilter
+	f.lastLBCategory = categoryFilter
 	return f.leaderboard, nil
 }
 
@@ -840,6 +887,30 @@ func TestLeaderboardPublicAndNoEmailLeak(t *testing.T) {
 	}
 	if len(env.Data.Entries) != 1 || env.Data.Entries[0].TotalScore != 410 {
 		t.Fatalf("unexpected leaderboard payload: %+v", env.Data)
+	}
+}
+
+func TestLeaderboardPracticeCategoryFilter(t *testing.T) {
+	fs := newFakeStore()
+	handler := newTestHandler(fs)
+
+	// Valid category filter forwarded (case-insensitive normalized to uppercase).
+	req := httptest.NewRequest(http.MethodGet, "/api/leaderboard?mode=practice&category=twk", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid category, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if fs.lastLBCategory != domain.CategoryTWK {
+		t.Fatalf("expected category TWK, got %q", fs.lastLBCategory)
+	}
+
+	// Invalid category rejected with 400.
+	badReq := httptest.NewRequest(http.MethodGet, "/api/leaderboard?mode=practice&category=INVALID", nil)
+	badRec := httptest.NewRecorder()
+	handler.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid category, got %d: %s", badRec.Code, badRec.Body.String())
 	}
 }
 
@@ -1974,5 +2045,104 @@ func TestAdminCreateQuestionAutoGeneratesUniqueID(t *testing.T) {
 	id2 := createOne()
 	if id1 == id2 {
 		t.Fatalf("expected unique generated IDs, got %q twice", id1)
+	}
+}
+
+func TestOnboardingCompleteFlow(t *testing.T) {
+	fs := newFakeStore()
+	handler := newTestHandler(fs)
+
+	// Unauthenticated request must be rejected with 401.
+	unauthReq := httptest.NewRequest(http.MethodPost, "/api/auth/onboarding/complete", nil)
+	unauthRec := httptest.NewRecorder()
+	handler.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated onboarding complete, got %d", unauthRec.Code)
+	}
+
+	// Register a fresh user; onboarding_completed_at should start as nil.
+	regReq := httptest.NewRequest(http.MethodPost, "/api/auth/register", strings.NewReader(`{"name":"Siti Baru","email":"siti@example.com","password":"password123"}`))
+	regReq.Header.Set("Content-Type", "application/json")
+	regRec := httptest.NewRecorder()
+	handler.ServeHTTP(regRec, regReq)
+	if regRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 on register, got %d: %s", regRec.Code, regRec.Body.String())
+	}
+
+	var regEnv struct {
+		Data struct {
+			User auth.User `json:"user"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(regRec.Body.Bytes(), &regEnv); err != nil {
+		t.Fatalf("invalid register json: %v", err)
+	}
+	if regEnv.Data.User.OnboardingCompletedAt != nil {
+		t.Fatalf("expected nil onboarding_completed_at for new user, got %v", regEnv.Data.User.OnboardingCompletedAt)
+	}
+
+	cookies := regRec.Result().Cookies()
+	if len(cookies) == 0 {
+		t.Fatalf("expected session cookie on register")
+	}
+
+	// Complete onboarding once.
+	completeReq := httptest.NewRequest(http.MethodPost, "/api/auth/onboarding/complete", nil)
+	completeReq.AddCookie(cookies[0])
+	completeRec := httptest.NewRecorder()
+	handler.ServeHTTP(completeRec, completeReq)
+	if completeRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on complete onboarding, got %d: %s", completeRec.Code, completeRec.Body.String())
+	}
+	var completeEnv struct {
+		Data struct {
+			OnboardingCompletedAt *time.Time `json:"onboarding_completed_at"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(completeRec.Body.Bytes(), &completeEnv); err != nil {
+		t.Fatalf("invalid complete json: %v", err)
+	}
+	if completeEnv.Data.OnboardingCompletedAt == nil {
+		t.Fatalf("expected non-nil onboarding_completed_at after completion")
+	}
+
+	// Subsequent /api/auth/me must carry the completed timestamp.
+	meReq := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+	meReq.AddCookie(cookies[0])
+	meRec := httptest.NewRecorder()
+	handler.ServeHTTP(meRec, meReq)
+	if meRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/auth/me, got %d", meRec.Code)
+	}
+	var meEnv struct {
+		Data struct {
+			User auth.User `json:"user"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(meRec.Body.Bytes(), &meEnv); err != nil {
+		t.Fatalf("invalid /api/auth/me json: %v", err)
+	}
+	if meEnv.Data.User.OnboardingCompletedAt == nil {
+		t.Fatalf("expected /api/auth/me to return onboarding_completed_at")
+	}
+
+	// Second call must be idempotent and return the same timestamp.
+	repeatReq := httptest.NewRequest(http.MethodPost, "/api/auth/onboarding/complete", nil)
+	repeatReq.AddCookie(cookies[0])
+	repeatRec := httptest.NewRecorder()
+	handler.ServeHTTP(repeatRec, repeatReq)
+	if repeatRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on repeat complete onboarding, got %d", repeatRec.Code)
+	}
+	var repeatEnv struct {
+		Data struct {
+			OnboardingCompletedAt *time.Time `json:"onboarding_completed_at"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(repeatRec.Body.Bytes(), &repeatEnv); err != nil {
+		t.Fatalf("invalid repeat complete json: %v", err)
+	}
+	if repeatEnv.Data.OnboardingCompletedAt == nil || !repeatEnv.Data.OnboardingCompletedAt.Equal(*completeEnv.Data.OnboardingCompletedAt) {
+		t.Fatalf("expected idempotent onboarding_completed_at %v, got %v", completeEnv.Data.OnboardingCompletedAt, repeatEnv.Data.OnboardingCompletedAt)
 	}
 }

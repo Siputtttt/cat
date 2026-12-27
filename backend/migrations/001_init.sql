@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS users (
   email VARCHAR(191) NOT NULL,
   role_id TINYINT UNSIGNED NOT NULL DEFAULT 2,
   password_hash VARCHAR(255) NOT NULL,
+  onboarding_completed_at DATETIME(3) NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   UNIQUE KEY uq_users_email (email),
   KEY idx_users_role_id (role_id),
