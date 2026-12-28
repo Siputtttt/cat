@@ -29,6 +29,7 @@ type fakeStore struct {
 	sessionsByTok map[string]auth.User
 	activeDetail  store.SessionDetail
 	saveErr       error
+	lastBatch     []store.AnswerBatchItem
 	leaderboard      store.LeaderboardResponse
 	lastLBPkg        string
 	lastLBCategory   string
@@ -337,6 +338,14 @@ func (f *fakeStore) GetSessionDetail(context.Context, string, string) (store.Ses
 
 func (f *fakeStore) SaveAnswer(context.Context, string, string, string, *string, bool) error {
 	return f.saveErr
+}
+
+func (f *fakeStore) SaveAnswersBatch(_ context.Context, _ string, _ string, items []store.AnswerBatchItem) error {
+	if f.saveErr != nil {
+		return f.saveErr
+	}
+	f.lastBatch = append([]store.AnswerBatchItem(nil), items...)
+	return nil
 }
 
 func (f *fakeStore) SubmitSession(context.Context, string, string) (store.SessionSummary, error) {
@@ -2210,5 +2219,56 @@ func TestOnboardingCompleteFlow(t *testing.T) {
 	}
 	if repeatEnv.Data.OnboardingCompletedAt == nil || !repeatEnv.Data.OnboardingCompletedAt.Equal(*completeEnv.Data.OnboardingCompletedAt) {
 		t.Fatalf("expected idempotent onboarding_completed_at %v, got %v", completeEnv.Data.OnboardingCompletedAt, repeatEnv.Data.OnboardingCompletedAt)
+	}
+}
+
+func TestSaveAnswersBatch(t *testing.T) {
+	st := newFakeStore()
+	st.sessionsByTok[auth.HashToken("tok-batch")] = auth.User{ID: "u-batch", Name: "Peserta", Email: "p@example.com", Role: auth.RoleUser}
+	handler := NewHandler(config.Config{AllowedOrigins: []string{"http://localhost:5173"}}, slog.New(slog.NewTextHandler(io.Discard, nil)), st)
+
+	send := func(token, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, "/api/sessions/sess-1/answers", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: token})
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := send("", `{"answers":[{"question_id":"twk-001","selected_key":"A","is_flagged":false}]}`); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without auth, got %d", rec.Code)
+	}
+	if rec := send("tok-batch", `{"answers":[]}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty answers, got %d", rec.Code)
+	}
+	if rec := send("tok-batch", `{"answers":[{"question_id":"twk-001","selected_key":"Z","is_flagged":false}]}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid option key, got %d", rec.Code)
+	}
+
+	// Deduplicates duplicate question_id, keeping the latest entry.
+	rec := send("tok-batch", `{"answers":[
+		{"question_id":"twk-001","selected_key":"a","is_flagged":false},
+		{"question_id":"twk-002","selected_key":null,"is_flagged":true},
+		{"question_id":"twk-001","selected_key":"c","is_flagged":true}
+	]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid batch, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(st.lastBatch) != 2 {
+		t.Fatalf("expected 2 deduplicated batch items, got %d", len(st.lastBatch))
+	}
+	if st.lastBatch[0].QuestionID != "twk-001" || st.lastBatch[0].SelectedKey == nil || *st.lastBatch[0].SelectedKey != "C" || !st.lastBatch[0].IsFlagged {
+		t.Fatalf("unexpected deduped item[0]: %+v", st.lastBatch[0])
+	}
+	if st.lastBatch[1].QuestionID != "twk-002" || st.lastBatch[1].SelectedKey != nil || !st.lastBatch[1].IsFlagged {
+		t.Fatalf("unexpected item[1]: %+v", st.lastBatch[1])
+	}
+
+	st.saveErr = store.ErrExpired
+	if expRec := send("tok-batch", `{"answers":[{"question_id":"twk-001","selected_key":"B","is_flagged":false}]}`); expRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 when expired, got %d", expRec.Code)
 	}
 }

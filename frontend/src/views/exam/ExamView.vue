@@ -4,6 +4,17 @@ import { useRoute, useRouter } from 'vue-router'
 import { CircleHelp, X } from '@lucide/vue'
 import { api, ApiError, resolveAssetUrl, type SessionDetail, type SessionQuestion } from '../../lib/api'
 import { alertError, alertInfo, confirmAction, toastSuccess, toastWarning } from '../../lib/alert'
+import {
+  clearPendingAnswers,
+  readPendingAnswers,
+  removeSyncedPending,
+  writePendingAnswers,
+  type PendingAnswerMap,
+} from '../../lib/examSync'
+
+const SYNC_DEBOUNCE_MS = 2500
+const SYNC_MAX_WAIT_MS = 10000
+const SYNC_RETRY_MS = 10000
 
 const route = useRoute()
 const router = useRouter()
@@ -14,14 +25,22 @@ const loading = ref(true)
 const errorMsg = ref('')
 const currentIndex = ref(0)
 const remainingSeconds = ref(0)
-const saveStatus = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
+const saveStatus = ref<'idle' | 'pending' | 'saving' | 'saved' | 'offline' | 'error'>('idle')
 const submitting = ref(false)
 const confirmingSubmit = ref(false)
 const showNavDrawer = ref(false)
 const showExamHelp = ref(false)
 
 let timerId: number | undefined
+let debounceTimerId: number | undefined
+let maxWaitTimerId: number | undefined
+let retryTimerId: number | undefined
 let deadlineMs = 0
+let pendingAnswers: PendingAnswerMap = {}
+let lastUpdatedAt = 0
+let inFlightFlush: Promise<boolean> | null = null
+let flushRequestedAgain = false
+let sessionClosed = false
 
 const currentQuestion = computed<SessionQuestion | null>(() => {
   if (!detail.value) return null
@@ -55,13 +74,43 @@ async function loadSession() {
   try {
     const res = await api.getSession(sessionId)
     if (res.session.status === 'finished') {
+      sessionClosed = true
+      clearPendingAnswers(sessionId)
       router.replace(`/review/${sessionId}`)
       return
     }
+    pendingAnswers = readPendingAnswers(sessionId)
+    let hasOverlay = false
+    for (const q of res.questions) {
+      const pending = pendingAnswers[q.id]
+      if (pending) {
+        q.selected_key = pending.selected_key
+        q.is_flagged = pending.is_flagged
+        lastUpdatedAt = Math.max(lastUpdatedAt, pending.updated_at)
+        hasOverlay = true
+      }
+    }
+    // Drop stale local entries that are not part of this session.
+    const validIds = new Set(res.questions.map((q) => q.id))
+    let pruned = false
+    for (const qid of Object.keys(pendingAnswers)) {
+      if (!validIds.has(qid)) {
+        delete pendingAnswers[qid]
+        pruned = true
+      }
+    }
+    if (pruned) {
+      writePendingAnswers(sessionId, pendingAnswers)
+    }
+
     detail.value = res
     remainingSeconds.value = res.remaining_seconds
     deadlineMs = Date.now() + res.remaining_seconds * 1000
     startTimer()
+    if (hasOverlay && Object.keys(pendingAnswers).length > 0) {
+      saveStatus.value = navigator.onLine ? 'pending' : 'offline'
+      void flushPending()
+    }
   } catch (err) {
     errorMsg.value = err instanceof ApiError ? err.message : 'Gagal memuat sesi ujian.'
     alertError('Gagal Memuat Ujian', errorMsg.value)
@@ -90,35 +139,145 @@ function stopTimer() {
   }
 }
 
-async function persistAnswer(q: SessionQuestion) {
-  saveStatus.value = 'saving'
-  try {
-    await api.saveAnswer(sessionId, q.id, {
+function clearSyncTimers() {
+  if (debounceTimerId !== undefined) {
+    window.clearTimeout(debounceTimerId)
+    debounceTimerId = undefined
+  }
+  if (maxWaitTimerId !== undefined) {
+    window.clearTimeout(maxWaitTimerId)
+    maxWaitTimerId = undefined
+  }
+  if (retryTimerId !== undefined) {
+    window.clearTimeout(retryTimerId)
+    retryTimerId = undefined
+  }
+}
+
+function scheduleRetry() {
+  if (sessionClosed || retryTimerId !== undefined) return
+  retryTimerId = window.setTimeout(() => {
+    retryTimerId = undefined
+    if (Object.keys(pendingAnswers).length > 0) {
+      void flushPending()
+    }
+  }, SYNC_RETRY_MS)
+}
+
+function scheduleFlush() {
+  if (sessionClosed) return
+  if (debounceTimerId !== undefined) {
+    window.clearTimeout(debounceTimerId)
+  }
+  debounceTimerId = window.setTimeout(() => {
+    debounceTimerId = undefined
+    void flushPending()
+  }, SYNC_DEBOUNCE_MS)
+
+  if (maxWaitTimerId === undefined) {
+    maxWaitTimerId = window.setTimeout(() => {
+      maxWaitTimerId = undefined
+      void flushPending()
+    }, SYNC_MAX_WAIT_MS)
+  }
+}
+
+function queueLocalAnswer(q: SessionQuestion) {
+  if (sessionClosed) return
+  lastUpdatedAt = Math.max(Date.now(), lastUpdatedAt + 1)
+  pendingAnswers = {
+    ...pendingAnswers,
+    [q.id]: {
       selected_key: q.selected_key,
       is_flagged: q.is_flagged,
-    })
-    saveStatus.value = 'saved'
-  } catch (err) {
-    saveStatus.value = 'error'
-    if (err instanceof ApiError && err.status === 409) {
-      toastWarning('Sesi ujian sudah berakhir', 'Mengarahkan ke halaman pembahasan.')
-      router.replace(`/review/${sessionId}`)
-    }
+      updated_at: lastUpdatedAt,
+    },
   }
+  writePendingAnswers(sessionId, pendingAnswers)
+  saveStatus.value = navigator.onLine ? 'pending' : 'offline'
+  scheduleFlush()
+}
+
+async function flushPending(): Promise<boolean> {
+  if (sessionClosed) return true
+  if (inFlightFlush) {
+    flushRequestedAgain = true
+    return inFlightFlush
+  }
+  if (Object.keys(pendingAnswers).length === 0) {
+    clearSyncTimers()
+    return true
+  }
+
+  if (debounceTimerId !== undefined) {
+    window.clearTimeout(debounceTimerId)
+    debounceTimerId = undefined
+  }
+  if (maxWaitTimerId !== undefined) {
+    window.clearTimeout(maxWaitTimerId)
+    maxWaitTimerId = undefined
+  }
+
+  const run = async (): Promise<boolean> => {
+    while (!sessionClosed && Object.keys(pendingAnswers).length > 0) {
+      flushRequestedAgain = false
+      const snapshot: PendingAnswerMap = { ...pendingAnswers }
+      const batch = Object.entries(snapshot).map(([question_id, entry]) => ({
+        question_id,
+        selected_key: entry.selected_key,
+        is_flagged: entry.is_flagged,
+      }))
+
+      saveStatus.value = 'saving'
+      try {
+        await api.saveAnswersBatch(sessionId, batch)
+        pendingAnswers = removeSyncedPending(pendingAnswers, snapshot)
+        writePendingAnswers(sessionId, pendingAnswers)
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409) {
+          sessionClosed = true
+          pendingAnswers = {}
+          clearPendingAnswers(sessionId)
+          clearSyncTimers()
+          stopTimer()
+          toastWarning('Sesi ujian sudah berakhir', 'Mengarahkan ke halaman pembahasan.')
+          router.replace(`/review/${sessionId}`)
+          return false
+        }
+        saveStatus.value = !navigator.onLine ? 'offline' : 'error'
+        scheduleRetry()
+        return false
+      }
+
+      if (!flushRequestedAgain && Object.keys(pendingAnswers).length === 0) {
+        saveStatus.value = 'saved'
+        return true
+      }
+    }
+    if (Object.keys(pendingAnswers).length === 0) {
+      saveStatus.value = 'saved'
+    }
+    return true
+  }
+
+  inFlightFlush = run().finally(() => {
+    inFlightFlush = null
+  })
+  return inFlightFlush
 }
 
 function selectOption(key: 'A' | 'B' | 'C' | 'D' | 'E') {
   const q = currentQuestion.value
   if (!q) return
   q.selected_key = key
-  persistAnswer(q)
+  queueLocalAnswer(q)
 }
 
 function toggleFlag() {
   const q = currentQuestion.value
   if (!q) return
   q.is_flagged = !q.is_flagged
-  persistAnswer(q)
+  queueLocalAnswer(q)
 }
 
 function goTo(index: number) {
@@ -149,11 +308,26 @@ async function requestSubmitExam() {
 }
 
 async function submitExam(isAuto = false) {
-  if (submitting.value) return
+  if (submitting.value || sessionClosed) return
   submitting.value = true
   stopTimer()
   try {
+    const synced = await flushPending()
+    if (sessionClosed) return
+    if (!synced && !isAuto) {
+      alertError(
+        'Belum Tersinkron ke Server',
+        'Ada jawaban yang masih tersimpan lokal. Periksa koneksi internetmu lalu coba kumpulkan lagi.',
+      )
+      startTimer()
+      return
+    }
+
     await api.submitSession(sessionId)
+    sessionClosed = true
+    pendingAnswers = {}
+    clearPendingAnswers(sessionId)
+    clearSyncTimers()
     if (!isAuto) {
       toastSuccess('Ujian selesai!', 'Skor dan pembahasan sudah siap dilihat.')
     }
@@ -164,6 +338,9 @@ async function submitExam(isAuto = false) {
       alertError('Gagal Mengumpulkan Ujian', errorMsg.value)
       startTimer()
     } else {
+      sessionClosed = true
+      clearPendingAnswers(sessionId)
+      clearSyncTimers()
       router.replace(`/review/${sessionId}`)
     }
   } finally {
@@ -199,14 +376,59 @@ function handleKeydown(ev: KeyboardEvent) {
   }
 }
 
+function handleOnline() {
+  if (Object.keys(pendingAnswers).length > 0) {
+    void flushPending()
+  }
+}
+
+function handleOffline() {
+  if (Object.keys(pendingAnswers).length > 0) {
+    saveStatus.value = 'offline'
+  }
+}
+
+function handleVisibilityChange() {
+  if (document.visibilityState === 'hidden' && Object.keys(pendingAnswers).length > 0) {
+    void flushPending()
+  }
+}
+
+function handlePageHide() {
+  if (Object.keys(pendingAnswers).length > 0) {
+    void flushPending()
+  }
+}
+
+function handleBeforeUnload(ev: BeforeUnloadEvent) {
+  if (!sessionClosed && !submitting.value && Object.keys(pendingAnswers).length > 0) {
+    ev.preventDefault()
+    ev.returnValue = ''
+  }
+}
+
 onMounted(() => {
   loadSession()
   window.addEventListener('keydown', handleKeydown)
+  window.addEventListener('online', handleOnline)
+  window.addEventListener('offline', handleOffline)
+  window.addEventListener('pagehide', handlePageHide)
+  window.addEventListener('beforeunload', handleBeforeUnload)
+  document.addEventListener('visibilitychange', handleVisibilityChange)
 })
 
 onBeforeUnmount(() => {
   stopTimer()
+  clearSyncTimers()
+  if (!sessionClosed && Object.keys(pendingAnswers).length > 0) {
+    void flushPending()
+  }
   window.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('online', handleOnline)
+  window.removeEventListener('offline', handleOffline)
+  window.removeEventListener('pagehide', handlePageHide)
+  window.removeEventListener('beforeunload', handleBeforeUnload)
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
 })
 </script>
 
@@ -217,9 +439,11 @@ onBeforeUnmount(() => {
         <div class="bar-left">
           <span class="exam-title">{{ detail?.session.title ?? 'Memuat ujian...' }}</span>
           <span class="save-label" :class="saveStatus">
-            <template v-if="saveStatus === 'saving'">Menyimpan...</template>
+            <template v-if="saveStatus === 'pending'">Tersimpan lokal</template>
+            <template v-else-if="saveStatus === 'saving'">Menyinkronkan...</template>
             <template v-else-if="saveStatus === 'saved'">Tersimpan</template>
-            <template v-else-if="saveStatus === 'error'">Gagal simpan</template>
+            <template v-else-if="saveStatus === 'offline'">Offline · tersimpan lokal</template>
+            <template v-else-if="saveStatus === 'error'">Tertunda · mencoba ulang</template>
           </span>
         </div>
 
@@ -480,6 +704,7 @@ onBeforeUnmount(() => {
   color: var(--status-answered);
 }
 
+.save-label.offline,
 .save-label.error {
   color: var(--status-danger);
 }

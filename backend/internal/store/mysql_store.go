@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/url"
 	"sort"
 	"strings"
@@ -1020,12 +1021,13 @@ func clampRunes(s string, maxLen int) string {
 }
 
 func pickRandomQuestions(ctx context.Context, tx *sql.Tx, category string, limit int) ([]string, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id FROM questions
 		WHERE category = ? AND is_active = 1 AND deleted_at IS NULL
-		ORDER BY RAND()
-		LIMIT ?
-	`, category, limit)
+	`, category)
 	if err != nil {
 		return nil, err
 	}
@@ -1039,15 +1041,44 @@ func pickRandomQuestions(ctx context.Context, tx *sql.Tx, category string, limit
 		}
 		ids = append(ids, id)
 	}
-	return ids, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(ids) <= limit {
+		rand.Shuffle(len(ids), func(i, j int) { ids[i], ids[j] = ids[j], ids[i] })
+		return ids, nil
+	}
+	// Partial Fisher-Yates avoids MySQL ORDER BY RAND() temp tables/filesort.
+	for i := 0; i < limit; i++ {
+		j := i + rand.IntN(len(ids)-i)
+		ids[i], ids[j] = ids[j], ids[i]
+	}
+	return ids[:limit], nil
 }
 
 func scalePassingGrades(ctx context.Context, tx *sql.Tx, qids []string, base domain.PassingGrades, cfg SKDConfig) domain.PassingGrades {
 	counts := map[string]int{}
-	for _, qid := range qids {
-		var cat string
-		if err := tx.QueryRowContext(ctx, `SELECT category FROM questions WHERE id = ?`, qid).Scan(&cat); err == nil {
-			counts[cat]++
+	if len(qids) > 0 {
+		placeholders := strings.TrimRight(strings.Repeat("?,", len(qids)), ",")
+		args := make([]any, len(qids))
+		for i, qid := range qids {
+			args[i] = qid
+		}
+		rows, err := tx.QueryContext(ctx, `
+			SELECT category, COUNT(*)
+			FROM questions
+			WHERE id IN (`+placeholders+`)
+			GROUP BY category
+		`, args...)
+		if err == nil {
+			for rows.Next() {
+				var cat string
+				var n int
+				if scanErr := rows.Scan(&cat, &n); scanErr == nil {
+					counts[cat] = n
+				}
+			}
+			_ = rows.Close()
 		}
 	}
 	scale := func(actual, full, fullPG int) int {
@@ -1260,6 +1291,95 @@ func (s *MySQLStore) SaveAnswer(ctx context.Context, sessionID, userID, question
 		}
 	}
 	return nil
+}
+
+// SaveAnswersBatch persists multiple answer/flag updates for an active session in one transaction.
+func (s *MySQLStore) SaveAnswersBatch(ctx context.Context, sessionID, userID string, items []AnswerBatchItem) error {
+	if len(items) == 0 {
+		return nil
+	}
+	for _, item := range items {
+		if strings.TrimSpace(item.QuestionID) == "" {
+			return ErrInvalidInput
+		}
+		if item.SelectedKey != nil && *item.SelectedKey != "" && !domain.IsValidOptionKey(*item.SelectedKey) {
+			return ErrInvalidInput
+		}
+	}
+
+	var ownerID, status string
+	var expiresAt time.Time
+	err := s.db.QueryRowContext(ctx, `
+		SELECT user_id, status, expires_at
+		FROM exam_sessions WHERE id = ?
+	`, sessionID).Scan(&ownerID, &status, &expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if ownerID != userID {
+		return ErrForbidden
+	}
+	if status != domain.StatusActive {
+		return ErrNotActive
+	}
+	if config.Now().After(expiresAt.Add(domain.SubmitGraceWindow)) {
+		_, _ = s.SubmitSession(ctx, sessionID, userID)
+		return ErrExpired
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.PrepareContext(ctx, `
+		UPDATE exam_session_questions
+		SET selected_key = ?, is_flagged = ?, answered_at = ?
+		WHERE session_id = ? AND question_id = ?
+	`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stmt.Close() }()
+
+	now := config.Now()
+	for _, item := range items {
+		var keyVal sql.NullString
+		var answeredAt sql.NullTime
+		if item.SelectedKey != nil && *item.SelectedKey != "" {
+			keyVal = sql.NullString{String: *item.SelectedKey, Valid: true}
+			answeredAt = sql.NullTime{Time: now, Valid: true}
+		}
+		flagVal := 0
+		if item.IsFlagged {
+			flagVal = 1
+		}
+
+		res, err := stmt.ExecContext(ctx, keyVal, flagVal, answeredAt, sessionID, item.QuestionID)
+		if err != nil {
+			return err
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected == 0 {
+			var exists int
+			if err := tx.QueryRowContext(ctx, `
+				SELECT 1 FROM exam_session_questions WHERE session_id = ? AND question_id = ?
+			`, sessionID, item.QuestionID).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			} else if err != nil {
+				return err
+			}
+		}
+	}
+
+	return tx.Commit()
 }
 
 func (s *MySQLStore) SubmitSession(ctx context.Context, sessionID, userID string) (SessionSummary, error) {

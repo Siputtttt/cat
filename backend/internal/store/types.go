@@ -69,6 +69,13 @@ type UserRow struct {
 	CreatedAt             time.Time
 }
 
+// AnswerBatchItem represents one question answer update inside a batch sync request.
+type AnswerBatchItem struct {
+	QuestionID  string
+	SelectedKey *string
+	IsFlagged   bool
+}
+
 // AdminUserEntry represents a safe user record returned to superadmin management endpoints (never includes password_hash).
 type AdminUserEntry struct {
 	ID            string     `json:"id"`

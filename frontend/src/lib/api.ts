@@ -495,6 +495,14 @@ export const api = {
       `/api/sessions/${encodeURIComponent(sessionId)}/answers/${encodeURIComponent(questionId)}`,
       { method: 'PUT', body: JSON.stringify(payload) },
     ),
+  saveAnswersBatch: (
+    sessionId: string,
+    answers: Array<{ question_id: string; selected_key: string | null; is_flagged: boolean }>,
+  ) =>
+    request<{ status: string; count: number }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/answers`,
+      { method: 'PUT', body: JSON.stringify({ answers }) },
+    ),
   submitSession: (id: string) =>
     request<SessionSummary>(`/api/sessions/${encodeURIComponent(id)}/submit`, { method: 'POST' }),
 

@@ -22,8 +22,9 @@ type Config struct {
 	DBName          string
 	DBTLS           string
 	DBDSN           string
-	CookieSecure    bool
-	SessionTTLHours int
+	CookieSecure       bool
+	SessionTTLHours    int
+	TrustedProxies     []string
 	AdminName          string
 	AdminEmail         string
 	AdminPassword      string
@@ -63,6 +64,7 @@ func Load() Config {
 		DBTLS:              getEnv("DB_TLS", ""),
 		CookieSecure:       parseBool(getEnv("COOKIE_SECURE", ""), cookieSecureDefault),
 		SessionTTLHours:    parseInt(getEnv("SESSION_TTL_HOURS", "168"), 168),
+		TrustedProxies:     parseTrustedProxiesEnv(getEnv("TRUSTED_PROXIES", "")),
 		AdminName:          getEnv("ADMIN_NAME", "Super Admin"),
 		AdminEmail:         strings.ToLower(getEnv("ADMIN_EMAIL", "")),
 		AdminPassword:      os.Getenv("ADMIN_PASSWORD"),
@@ -179,4 +181,14 @@ func parseInt(raw string, fallback int) int {
 		return fallback
 	}
 	return val
+}
+
+func parseTrustedProxiesEnv(raw string) []string {
+	if raw == "" {
+		return []string{"127.0.0.0/8", "::1/128"}
+	}
+	if strings.EqualFold(raw, "none") {
+		return nil
+	}
+	return parseCSV(raw)
 }

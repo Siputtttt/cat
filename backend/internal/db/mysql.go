@@ -660,6 +660,39 @@ func EnsureUserGoogleAuthSchema(ctx context.Context, conn *sql.DB) error {
 	return nil
 }
 
+// EnsurePerformanceIndexesSchema idempotently adds targeted composite and
+// single-column indexes used by admin counts, practice leaderboard, question
+// pooling/listing, approved packages, and admin user listing.
+func EnsurePerformanceIndexesSchema(ctx context.Context, conn *sql.DB) error {
+	indexes := []struct {
+		table   string
+		name    string
+		columns string
+	}{
+		{table: "exam_sessions", name: "idx_exam_sessions_status", columns: "(status)"},
+		{table: "exam_sessions", name: "idx_exam_sessions_practice_lb", columns: "(mode, status, category_filter, finished_at)"},
+		{table: "questions", name: "idx_questions_active_pool", columns: "(deleted_at, is_active, category, created_at)"},
+		{table: "questions", name: "idx_questions_user_active", columns: "(deleted_at, user_id, created_at)"},
+		{table: "question_packages", name: "idx_qpackages_active_created", columns: "(deleted_at, is_active, created_at)"},
+		{table: "users", name: "idx_users_created_at", columns: "(created_at)"},
+	}
+
+	for _, idx := range indexes {
+		exists, err := indexExists(ctx, conn, idx.table, idx.name)
+		if err != nil {
+			return err
+		}
+		if exists {
+			continue
+		}
+		query := fmt.Sprintf("ALTER TABLE %s ADD KEY %s %s", idx.table, idx.name, idx.columns)
+		if _, err := conn.ExecContext(ctx, query); err != nil {
+			return fmt.Errorf("add index %s.%s: %w", idx.table, idx.name, err)
+		}
+	}
+	return nil
+}
+
 func tableExists(ctx context.Context, conn *sql.DB, tableName string) (bool, error) {
 	var count int
 	err := conn.QueryRowContext(ctx, `

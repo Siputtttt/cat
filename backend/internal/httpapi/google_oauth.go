@@ -62,7 +62,7 @@ type googleUserInfo struct {
 }
 
 func (s *apiServer) handleGoogleLogin(w http.ResponseWriter, r *http.Request) {
-	if ok, retryAfter := s.authLimiter.allow("google:" + clientIP(r)); !ok {
+	if ok, retryAfter := s.authLimiter.allow("google:" + s.clientIP(r)); !ok {
 		rejectRateLimited(w, r, retryAfter, "Terlalu banyak percobaan. Coba lagi sebentar.")
 		return
 	}
@@ -109,7 +109,7 @@ func (s *apiServer) handleGoogleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *apiServer) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
-	if ok, retryAfter := s.authLimiter.allow("google_cb:" + clientIP(r)); !ok {
+	if ok, retryAfter := s.authLimiter.allow("google_cb:" + s.clientIP(r)); !ok {
 		rejectRateLimited(w, r, retryAfter, "Terlalu banyak percobaan. Coba lagi sebentar.")
 		return
 	}

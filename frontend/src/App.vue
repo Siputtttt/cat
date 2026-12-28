@@ -17,9 +17,8 @@ const activeSection = ref<string>('')
 const mobileMenuOpen = ref(false)
 
 const LANDING_SECTIONS = [
-  { id: 'struktur', label: 'Struktur' },
-  { id: 'simulasi-pg', label: 'Simulasi PG' },
-  { id: 'alur', label: 'Alur' },
+  { id: 'format', label: 'Format' },
+  { id: 'kontribusi', label: 'Kontribusi' },
 ] as const
 
 const layout = computed(() => {
@@ -76,9 +75,10 @@ function updateScrollSpy() {
 
   const nearBottom = y + window.innerHeight >= doc.scrollHeight - 80
   if (nearBottom && current) {
-    const lastEl = document.getElementById('alur')
+    const lastId = LANDING_SECTIONS[LANDING_SECTIONS.length - 1].id
+    const lastEl = document.getElementById(lastId)
     if (lastEl && probeY >= lastEl.offsetTop - 160) {
-      current = 'alur'
+      current = lastId
     }
   }
 

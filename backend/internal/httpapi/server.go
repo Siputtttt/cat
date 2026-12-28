@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/mail"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -32,6 +33,7 @@ type Store interface {
 	ListUserSessions(ctx context.Context, userID string, limit int) ([]store.SessionSummary, error)
 	GetSessionDetail(ctx context.Context, sessionID, userID string) (store.SessionDetail, error)
 	SaveAnswer(ctx context.Context, sessionID, userID, questionID string, selectedKey *string, isFlagged bool) error
+	SaveAnswersBatch(ctx context.Context, sessionID, userID string, items []store.AnswerBatchItem) error
 	SubmitSession(ctx context.Context, sessionID, userID string) (store.SessionSummary, error)
 	GetLeaderboard(ctx context.Context, mode, packageFilter, categoryFilter string, limit int, currentUserID string) (store.LeaderboardResponse, error)
 	GetAdminOverview(ctx context.Context, rangeKey string) (store.AdminOverview, error)
@@ -61,17 +63,23 @@ const (
 	authRateLimitPerMinute   = 20
 	submitRateLimitPerMinute = 30
 	uploadRateLimitPerMinute = 20
+	maxBatchAnswers          = 200
 )
 
 type apiServer struct {
-	cfg           config.Config
-	logger        *slog.Logger
-	store         Store
-	globalLimiter *ipRateLimiter
-	authLimiter   *ipRateLimiter
-	submitLimiter *ipRateLimiter
-	uploadLimiter *ipRateLimiter
-	googleOAuth   googleOAuthEndpoints
+	cfg            config.Config
+	logger         *slog.Logger
+	store          Store
+	trustedProxies []netip.Prefix
+	globalLimiter  *ipRateLimiter
+	authLimiter    *ipRateLimiter
+	submitLimiter  *ipRateLimiter
+	uploadLimiter  *ipRateLimiter
+	googleOAuth    googleOAuthEndpoints
+}
+
+func (s *apiServer) clientIP(r *http.Request) string {
+	return resolveClientIP(r, s.trustedProxies)
 }
 
 // NewHandler wires routes and middleware into a single http.Handler.
@@ -82,14 +90,15 @@ func NewHandler(cfg config.Config, logger *slog.Logger, st Store) http.Handler {
 // NewHandlerWithRecorder wires routes and middleware with optional async traffic logging.
 func NewHandlerWithRecorder(cfg config.Config, logger *slog.Logger, st Store, recorder *TrafficRecorder) http.Handler {
 	s := &apiServer{
-		cfg:           cfg,
-		logger:        logger,
-		store:         st,
-		globalLimiter: newIPRateLimiter(globalRateLimitPerMinute, time.Minute),
-		authLimiter:   newIPRateLimiter(authRateLimitPerMinute, time.Minute),
-		submitLimiter: newIPRateLimiter(submitRateLimitPerMinute, time.Minute),
-		uploadLimiter: newIPRateLimiter(uploadRateLimitPerMinute, time.Minute),
-		googleOAuth:   defaultGoogleOAuthEndpoints(),
+		cfg:            cfg,
+		logger:         logger,
+		store:          st,
+		trustedProxies: parseTrustedProxies(cfg.TrustedProxies, logger),
+		globalLimiter:  newIPRateLimiter(globalRateLimitPerMinute, time.Minute),
+		authLimiter:    newIPRateLimiter(authRateLimitPerMinute, time.Minute),
+		submitLimiter:  newIPRateLimiter(submitRateLimitPerMinute, time.Minute),
+		uploadLimiter:  newIPRateLimiter(uploadRateLimitPerMinute, time.Minute),
+		googleOAuth:    defaultGoogleOAuthEndpoints(),
 	}
 
 	mux := http.NewServeMux()
@@ -108,6 +117,7 @@ func NewHandlerWithRecorder(cfg config.Config, logger *slog.Logger, st Store, re
 	mux.HandleFunc("POST /api/sessions", s.requireAuth(s.handleCreateSession))
 	mux.HandleFunc("GET /api/sessions", s.requireAuth(s.handleListSessions))
 	mux.HandleFunc("GET /api/sessions/{id}", s.requireAuth(s.handleGetSession))
+	mux.HandleFunc("PUT /api/sessions/{id}/answers", s.requireAuth(s.handleSaveAnswersBatch))
 	mux.HandleFunc("PUT /api/sessions/{id}/answers/{questionId}", s.requireAuth(s.handleSaveAnswer))
 	mux.HandleFunc("POST /api/sessions/{id}/submit", s.requireAuth(s.handleSubmitSession))
 
@@ -147,10 +157,10 @@ func NewHandlerWithRecorder(cfg config.Config, logger *slog.Logger, st Store, re
 	mux.Handle("/api/admin/", adminHandler)
 
 	var handler http.Handler = mux
-	handler = withRateLimit(s.globalLimiter, handler)
+	handler = withRateLimit(s.globalLimiter, s.clientIP, handler)
 	handler = withCORS(cfg.AllowedOrigins, handler)
 	handler = withSecurityHeaders(handler)
-	handler = withTrafficCapture(recorder, handler)
+	handler = withTrafficCapture(recorder, s.clientIP, handler)
 	handler = withRequestLog(logger, handler)
 	handler = withRecover(logger, handler)
 	return handler
@@ -236,7 +246,7 @@ func (s *apiServer) requireSuperAdminHandler(next http.Handler) http.Handler {
 }
 
 func (s *apiServer) handleRegister(w http.ResponseWriter, r *http.Request) {
-	if ok, retryAfter := s.authLimiter.allow("register:" + clientIP(r)); !ok {
+	if ok, retryAfter := s.authLimiter.allow("register:" + s.clientIP(r)); !ok {
 		rejectRateLimited(w, r, retryAfter, "Terlalu banyak percobaan. Coba lagi sebentar.")
 		return
 	}
@@ -294,7 +304,7 @@ func (s *apiServer) handleRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *apiServer) handleLogin(w http.ResponseWriter, r *http.Request) {
-	if ok, retryAfter := s.authLimiter.allow("login:" + clientIP(r)); !ok {
+	if ok, retryAfter := s.authLimiter.allow("login:" + s.clientIP(r)); !ok {
 		rejectRateLimited(w, r, retryAfter, "Terlalu banyak percobaan. Coba lagi sebentar.")
 		return
 	}
@@ -520,8 +530,81 @@ func (s *apiServer) handleSaveAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *apiServer) handleSaveAnswersBatch(w http.ResponseWriter, r *http.Request) {
+	user, _ := auth.UserFromContext(r.Context())
+
+	var req struct {
+		Answers []struct {
+			QuestionID  string  `json:"question_id"`
+			SelectedKey *string `json:"selected_key"`
+			IsFlagged   bool    `json:"is_flagged"`
+		} `json:"answers"`
+	}
+	if err := readJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Format batch jawaban tidak valid.")
+		return
+	}
+	if len(req.Answers) == 0 || len(req.Answers) > maxBatchAnswers {
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Jumlah jawaban harus 1–200 item per sinkronisasi.")
+		return
+	}
+
+	// Deduplicate by question_id, keeping the latest update in the payload.
+	indexByQuestion := make(map[string]int, len(req.Answers))
+	items := make([]store.AnswerBatchItem, 0, len(req.Answers))
+	for _, raw := range req.Answers {
+		qid := strings.TrimSpace(raw.QuestionID)
+		if qid == "" || len(qid) > 64 {
+			writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "ID soal tidak valid.")
+			return
+		}
+		var keyPtr *string
+		if raw.SelectedKey != nil {
+			k := strings.ToUpper(strings.TrimSpace(*raw.SelectedKey))
+			if k != "" {
+				if !domain.IsValidOptionKey(k) {
+					writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Pilihan jawaban harus A–E.")
+					return
+				}
+				keyPtr = &k
+			}
+		}
+		item := store.AnswerBatchItem{
+			QuestionID:  qid,
+			SelectedKey: keyPtr,
+			IsFlagged:   raw.IsFlagged,
+		}
+		if idx, exists := indexByQuestion[qid]; exists {
+			items[idx] = item
+			continue
+		}
+		indexByQuestion[qid] = len(items)
+		items = append(items, item)
+	}
+
+	err := s.store.SaveAnswersBatch(r.Context(), r.PathValue("id"), user.ID, items)
+	switch {
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrForbidden):
+		writeError(w, http.StatusNotFound, ErrCodeNotFound, "Sesi atau soal tidak ditemukan.")
+	case errors.Is(err, store.ErrExpired):
+		writeError(w, http.StatusConflict, ErrCodeConflict, "Waktu ujian sudah habis.")
+	case errors.Is(err, store.ErrNotActive):
+		writeError(w, http.StatusConflict, ErrCodeConflict, "Sesi ujian sudah selesai.")
+	case errors.Is(err, store.ErrInvalidInput):
+		writeError(w, http.StatusBadRequest, ErrCodeBadRequest, "Pilihan jawaban tidak valid.")
+	case err != nil:
+		s.logger.Error("save answers batch failed", "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternal, "Gagal menyimpan jawaban.")
+	default:
+		writeSuccess(w, http.StatusOK, "Jawaban berhasil disinkronkan.", map[string]any{
+			"status": "saved",
+			"count":  len(items),
+		})
+	}
+}
+
 func (s *apiServer) handleSubmitSession(w http.ResponseWriter, r *http.Request) {
-	if ok, retryAfter := s.submitLimiter.allow("submit:" + clientIP(r)); !ok {
+	if ok, retryAfter := s.submitLimiter.allow("submit:" + s.clientIP(r)); !ok {
 		rejectRateLimited(w, r, retryAfter, "Terlalu banyak permintaan submit. Coba lagi sebentar.")
 		return
 	}

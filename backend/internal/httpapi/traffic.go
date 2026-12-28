@@ -182,7 +182,7 @@ func shouldSkipTrafficLog(r *http.Request, status int) bool {
 	return !strings.HasPrefix(r.URL.Path, "/api/")
 }
 
-func withTrafficCapture(recorder *TrafficRecorder, next http.Handler) http.Handler {
+func withTrafficCapture(recorder *TrafficRecorder, resolveIP func(*http.Request) string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		meta := &trafficMeta{}
 		reqWithMeta := r.WithContext(context.WithValue(r.Context(), trafficMetaContextKey{}, meta))
@@ -208,7 +208,7 @@ func withTrafficCapture(recorder *TrafficRecorder, next http.Handler) http.Handl
 
 		recorder.Record(store.TrafficLogInput{
 			UserID:        uidPtr,
-			IPAddress:     clientIP(reqWithMeta),
+			IPAddress:     resolveIP(reqWithMeta),
 			Method:        reqWithMeta.Method,
 			Path:          reqWithMeta.URL.Path,
 			StatusCode:    rec.status,

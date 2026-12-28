@@ -51,3 +51,22 @@ func TestBuildMySQLDSN(t *testing.T) {
 		t.Fatalf("expected empty DSN when user/name missing, got %q", got)
 	}
 }
+
+func TestParseTrustedProxiesEnv(t *testing.T) {
+	defaults := parseTrustedProxiesEnv("")
+	if len(defaults) != 2 || defaults[0] != "127.0.0.0/8" || defaults[1] != "::1/128" {
+		t.Fatalf("unexpected default trusted proxies: %v", defaults)
+	}
+
+	if got := parseTrustedProxiesEnv("none"); got != nil {
+		t.Fatalf("expected nil for 'none', got %v", got)
+	}
+	if got := parseTrustedProxiesEnv("NONE"); got != nil {
+		t.Fatalf("expected nil for 'NONE', got %v", got)
+	}
+
+	custom := parseTrustedProxiesEnv("127.0.0.1, 172.17.0.0/16 , ::1")
+	if len(custom) != 3 || custom[0] != "127.0.0.1" || custom[1] != "172.17.0.0/16" || custom[2] != "::1" {
+		t.Fatalf("unexpected custom trusted proxies: %v", custom)
+	}
+}
